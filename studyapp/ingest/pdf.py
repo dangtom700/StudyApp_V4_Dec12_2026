@@ -5,12 +5,18 @@ document text is the pages joined by PAGE_SEP, and each chunk records the
 pages it spans.
 
 - doc_id is the file's stem (<sha256>.pdf), not a fresh hash of its bytes:
-  a file compressed in place keeps its name and therefore its id. A stem that
-  no longer matches the bytes is reported, never re-keyed.
+  a file compressed in place keeps its name and therefore its id. For
+  articles a stem that no longer matches the bytes is reported; books are not
+  hashed (V2 compressed them in place, so a mismatch is expected, and reading
+  a several-hundred-MB book into memory just to hash it isn't worth it).
 - Incremental: a file whose size, mtime and extractor version match what was
   recorded is skipped without being opened. --force re-extracts everything.
+- Batched: at most `batch` files are in flight, and every batch is committed,
+  so an interruption (or an external drive going away) loses one batch.
 - A PDF that fails to open is reported and left alone: if it had a row (e.g.
   bootstrap fallback text), that row stays.
+- A document already extracted from the other corpus's folder (the same file
+  in both libraries) is skipped, so each document is extracted once.
 - Extraction runs in worker processes; only the main process writes SQLite.
 """
 from __future__ import annotations
@@ -24,8 +30,9 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterator
 
 from studyapp.config import EMPTY_TEXT_MIN_WORDS, Paths
 from studyapp.corpus.chunk import chunk_text, page_span, page_starts
@@ -35,7 +42,7 @@ from studyapp.text import text_status
 
 EXTRACT_VERSION = 1   # bump when extraction or cleaning changes: forces re-extraction
 PAGE_SEP = "\f"       # form feed, the conventional page break; never occurs inside a page
-COMMIT_EVERY = 100
+DEFAULT_BATCH = 100
 
 
 @dataclass
@@ -44,7 +51,7 @@ class Extracted:
     path: Path
     size: int
     mtime_ns: int
-    sha256: str
+    sha256: str | None
     pages: list[str] | None = None
     error: str | None = None
 
@@ -54,6 +61,7 @@ class IngestResult:
     seen: int = 0
     extracted: int = 0
     unchanged: int = 0
+    in_other_corpus: int = 0                                        # extracted from the other folder
     failed: list[tuple[str, str]] = field(default_factory=list)      # (doc_id, error)
     hash_mismatch: list[str] = field(default_factory=list)          # stem != sha256(bytes)
     not_hash_named: list[str] = field(default_factory=list)
@@ -64,39 +72,46 @@ def _clean_page(text: str) -> str:
     return text.replace("\x00", "").replace(PAGE_SEP, " ")
 
 
-def extract_pdf(path: Path) -> Extracted:
-    """Worker: read one PDF and return its page texts. Never raises."""
+def _sha256_file(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def extract_pdf(path: Path, verify_hash: bool = True) -> Extracted:
+    """Worker: return one PDF's page texts. Never raises. Opens the file by
+    path, so MuPDF reads it as needed instead of holding all of it in memory."""
     import pymupdf
     pymupdf.TOOLS.mupdf_display_errors(False)   # broken PDFs are reported, not printed
 
     st = path.stat()
-    data = path.read_bytes()
-    result = Extracted(path.stem.lower(), path, st.st_size, st.st_mtime_ns, hashlib.sha256(data).hexdigest())
+    result = Extracted(path.stem.lower(), path, st.st_size, st.st_mtime_ns, None)
     try:
-        with pymupdf.open(stream=data, filetype="pdf") as doc:
+        if verify_hash:
+            result.sha256 = _sha256_file(path)
+        with pymupdf.open(path) as doc:
             if doc.needs_pass:
                 result.error = "password protected"
             else:
                 result.pages = [_clean_page(page.get_text()) for page in doc]
-    except Exception as exc:  # noqa: BLE001 -- any MuPDF failure is a per-file result
+    except Exception as exc:  # noqa: BLE001 -- any MuPDF/IO failure is a per-file result
         result.error = f"{type(exc).__name__}: {exc}"
     return result
 
 
-def _extract_all(files: list[Path], jobs: int) -> Iterator[Extracted]:
-    """Results in input order, with at most jobs*4 files in flight, so memory
-    stays bounded however large the batch."""
+def _extract_all(files: list[Path], jobs: int, window: int, verify_hash: bool) -> Iterator[Extracted]:
+    """Results in input order, with at most `window` files in flight."""
+    work = partial(extract_pdf, verify_hash=verify_hash)
     if jobs <= 1:
-        yield from map(extract_pdf, files)
+        yield from map(work, files)
         return
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         it = iter(files)
-        pending = deque(pool.submit(extract_pdf, f) for f in itertools.islice(it, jobs * 4))
+        pending = deque(pool.submit(work, f) for f in itertools.islice(it, max(window, jobs)))
         while pending:
             result = pending.popleft().result()
             nxt = next(it, None)
             if nxt is not None:
-                pending.append(pool.submit(extract_pdf, nxt))
+                pending.append(pool.submit(work, nxt))
             yield result
 
 
@@ -141,67 +156,92 @@ def _write(conn: sqlite3.Connection, ex: Extracted, meta: dict, now: str) -> Non
         )
 
 
+def _list_pdfs(folders: list[Path], result: IngestResult) -> list[Path]:
+    """<sha256>.pdf files across `folders`; a stem in several folders is taken
+    from the first one."""
+    found: dict[str, Path] = {}
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for f in sorted(folder.glob("*.pdf")):
+            stem = f.stem.lower()
+            if not is_sha256(stem):
+                result.not_hash_named.append(f.name)   # not renamed yet: the hash stage's job
+            else:
+                found.setdefault(stem, f)
+    return [found[s] for s in sorted(found)]
+
+
 def ingest_pdfs(
     conn: sqlite3.Connection,
     paths: Paths,
-    folder: Path,
+    folders: list[Path],
     corpus: str,
     *,
     force: bool = False,
     jobs: int = 0,
+    batch: int = DEFAULT_BATCH,
     limit: int | None = None,
     progress=None,
 ) -> IngestResult:
-    """Extract every <sha256>.pdf in `folder`. `corpus` is 'articles' or
-    'books': it sets the provisional kind for files without a DOI and which
-    name map supplies the title."""
+    """Extract every <sha256>.pdf in `folders`.
+
+    corpus 'articles': kind from DOI/page count, stems verified against bytes.
+    corpus 'books':    kind 'book', no hashing; source_path is recorded as
+                       books/<name> wherever the file sits (books/ or the
+                       external archive), since Move-Pdf.ps1 moves it between them.
+    """
     assert corpus in ("articles", "books")
+    logical_dir = paths.articles_dir if corpus == "articles" else paths.books_dir
+    logical_prefix = paths.rel(logical_dir) + "/"
     result = IngestResult()
     import_name_maps(conn, paths)
     title_of = titles(conn, prefer=corpus)
 
-    files: list[Path] = []
-    for f in sorted(folder.glob("*.pdf")):
-        if is_sha256(f.stem.lower()):
-            files.append(f)
-        else:
-            result.not_hash_named.append(f.name)   # not renamed yet: the hash stage's job
+    files = _list_pdfs(folders, result)
     if limit is not None:
         files = files[:limit]
     result.seen = len(files)
 
-    stamps = {
+    existing = {
         row[0]: row[1:]
         for row in conn.execute(
-            "SELECT doc_id, file_size, file_mtime_ns, extract_version FROM documents WHERE text_source = 'pdf'"
+            "SELECT doc_id, source_path, file_size, file_mtime_ns, extract_version "
+            "FROM documents WHERE text_source = 'pdf'"
         )
     }
     todo = []
     for f in files:
+        row = existing.get(f.stem.lower())
+        if row and not (row[0] or "").startswith(logical_prefix):
+            result.in_other_corpus += 1
+            continue
         st = f.stat()
-        if not force and stamps.get(f.stem.lower()) == (st.st_size, st.st_mtime_ns, EXTRACT_VERSION):
+        if not force and row and tuple(row[1:]) == (st.st_size, st.st_mtime_ns, EXTRACT_VERSION):
             result.unchanged += 1
         else:
             todo.append(f)
 
     jobs = jobs or max(1, (os.cpu_count() or 2) - 1)
+    batch = max(1, batch)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    for i, ex in enumerate(_extract_all(todo, jobs), 1):
+    results = _extract_all(todo, jobs, window=batch, verify_hash=corpus == "articles")
+    for i, ex in enumerate(results, 1):
         if ex.error is not None:
             result.failed.append((ex.doc_id, ex.error))
         else:
-            if ex.sha256 != ex.doc_id:
+            if ex.sha256 is not None and ex.sha256 != ex.doc_id:
                 result.hash_mismatch.append(ex.doc_id)
             doi = find_article_doi(ex.pages[0]) if ex.pages else None
             meta = {
-                "kind": provisional_kind(doi, corpus == "books", len(ex.pages)),
+                "kind": "book" if corpus == "books" else provisional_kind(doi, False, len(ex.pages)),
                 "title": title_of.get(ex.doc_id),
                 "doi": doi,
-                "source_path": paths.rel(ex.path),
+                "source_path": logical_prefix + ex.path.name,
             }
             _write(conn, ex, meta, now)
             result.extracted += 1
-        if i % COMMIT_EVERY == 0:
+        if i % batch == 0:
             conn.commit()
             if progress:
                 progress(i, len(todo))

@@ -45,7 +45,7 @@ def article(source_paths):
 
 
 def _ingest(v4, paths, **kw):
-    return ingest_pdfs(v4, paths, paths.articles_dir, "articles", jobs=1, **kw)
+    return ingest_pdfs(v4, paths, [paths.articles_dir], "articles", jobs=1, **kw)
 
 
 def test_page_span_helpers():
@@ -144,5 +144,49 @@ def test_fallback_never_overwrites_pdf_text(v4, source_paths, article):
 
 def test_parallel_extraction_matches_serial(v4, source_paths, article):
     _put(source_paths.articles_dir, _make_pdf([_words("omega", 50)]))
-    r = ingest_pdfs(v4, source_paths, source_paths.articles_dir, "articles", jobs=2)
+    r = ingest_pdfs(v4, source_paths, [source_paths.articles_dir], "articles", jobs=2, batch=1)
     assert r.extracted == 2 and not r.failed
+
+
+# --- Books --------------------------------------------------------------------
+
+def _ingest_books(v4, paths, archive, **kw):
+    return ingest_pdfs(v4, paths, [paths.books_dir, archive], "books", jobs=1, **kw)
+
+
+def test_books_from_archive_are_books_with_logical_path(v4, source_paths, tmp_path):
+    archive = tmp_path / "D_drive"
+    # A DOI on page 1 must not turn a book into an article.
+    sha, _ = _put(archive, _make_pdf([f"doi:{DOI} " + _words("chapter", 300), _words("more", 300)]))
+    r = _ingest_books(v4, source_paths, archive)
+    assert (r.extracted, r.failed, r.hash_mismatch) == (1, [], [])
+    kind, path, pages = v4.execute(
+        "SELECT kind, source_path, page_count FROM documents WHERE doc_id = ?", (sha,)).fetchone()
+    assert (kind, path, pages) == ("book", f"books/{sha}.pdf", 2)
+
+
+def test_books_are_not_hashed(v4, source_paths, tmp_path):
+    archive = tmp_path / "D_drive"
+    _put(archive, _make_pdf([_words("compressed", 100)]), name="a" * 64 + ".pdf")  # name != bytes
+    r = _ingest_books(v4, source_paths, archive)
+    assert r.extracted == 1 and r.hash_mismatch == []
+
+
+def test_same_file_in_both_libraries_is_extracted_once(v4, source_paths, article, tmp_path):
+    sha, path = article
+    archive = tmp_path / "D_drive"
+    _put(archive, path.read_bytes())
+    _ingest(v4, source_paths)
+    r = _ingest_books(v4, source_paths, archive)
+    assert (r.extracted, r.in_other_corpus) == (0, 1)
+    assert v4.execute("SELECT kind FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "article"
+
+
+def test_small_batches_commit_as_they_go(v4, source_paths, tmp_path):
+    archive = tmp_path / "D_drive"
+    for i in range(5):
+        _put(archive, _make_pdf([_words(f"book{i}x", 60)]))
+    commits = []
+    r = _ingest_books(v4, source_paths, archive, batch=2, progress=lambda d, t: commits.append(d))
+    assert r.extracted == 5
+    assert commits == [2, 4, 5]

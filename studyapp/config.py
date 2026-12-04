@@ -40,6 +40,7 @@ class Paths:
     v3_dir: Path
     books_dir: Path
     articles_dir: Path
+    book_archive_dir: Path | None = None   # external drive holding most book PDFs
 
     # Derived source locations (HANDOFF.md "Source data").
     @property
@@ -82,4 +83,6 @@ def load_paths(env_file: Path | None = None) -> Paths:
         v3_dir=root / get("V3_DIR", "StudyApp_V3_Dec28_2024"),
         books_dir=root / get("BOOKS_DIR", "books"),
         articles_dir=root / get("ARTICLES_DIR", "articles"),
+        # Absolute (another drive): Move-Pdf.ps1 moves books from books/ to here.
+        book_archive_dir=Path(get("BOOK_ARCHIVE_DIR", "D:/")),
     )

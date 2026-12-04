@@ -5,10 +5,12 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 ## Status (2026-12-04)
 
 - **M0 scaffold is in place.** Built: package layout, schema (`studyapp/db.py`), tokenizer and phrase normalizer (`studyapp/text.py`), chunker with page spans (`studyapp/corpus/chunk.py`), CLI `studyapp ingest articles|fallback`, `studyapp stats`. All 24 tests pass.
-- **Article PDF extraction is built** (`studyapp/ingest/pdf.py`): page by page, incremental, parallel. Name maps are copied into the `file_names` table. A 200-article trial matched V3's page counts exactly, with word counts within ±1.5%. The full run over all 9,158 articles was started on 2026-12-04.
+- **PDF extraction is built** (`studyapp/ingest/pdf.py`): page by page, incremental, parallel, in batches committed one at a time (`--batch`). Name maps are copied into the `file_names` table.
+- **Articles are done (2026-12-04):** 9,158 extracted, 0 failed, 0 stale filenames; 143,314 pages, 101,922 chunks, all with page spans. 114 articles have no DOI (V3 had 290). 2 were classified as books (no DOI and ≥100 pages).
+- **Books are running (started 2026-12-04):** `studyapp ingest books --batch 5 --jobs 2` reads `books/`, then `D:\`. The run is resumable: rerunning the same command skips what is already done. A 10-book trial matched V2's word counts within 0.02%, now with pages, at ~1.5 s per book (~4 h for 9,355).
 - **V2/V3 text import** (`studyapp/ingest/bootstrap.py`) is now only the fallback: it never overwrites a document whose text came from its PDF.
-- **Not started:** book PDF extraction (on `D:\`; paths outside STUDYAPP_ROOT still need a decision), dedupe, compress, prompt query; and M1–M5.
-- **Finding for dedupe:** some articles share a DOI with a different PDF: 6 among the first 200. V3 keyed the second copy by `sha256:` and lost its DOI; V4 keeps the DOI on both. Same DOI with different bytes probably means the same paper downloaded twice.
+- **Not started:** dedupe, compress, prompt query; and M1–M5.
+- **Finding for dedupe:** some articles share a DOI with a different PDF (6 among the first 200). V3 keyed the second copy by `sha256:` and lost its DOI; V4 keeps the DOI on both. Same DOI with different bytes probably means the same paper downloaded twice.
 
 ## New requirement (owner, 2026-12-04): V2 and V3 will be deleted
 
@@ -31,7 +33,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 ## Where files live
 
 - Articles: `../articles/<sha256>.pdf` (9,158).
-- Book PDFs: normally on the **external drive `D:\`** (9,355 files). `../Move-Pdf.ps1` moves them out of `../books/`, which is usually empty apart from `_original_names.json`. Ingest needs D:\ connected.
+- Book PDFs: normally on the **external drive `D:\`** (9,355 files; `BOOK_ARCHIVE_DIR` in `.env`). `../Move-Pdf.ps1` moves them out of `../books/`, which is usually empty apart from `_original_names.json`. Ingest needs D:\ connected. `source_path` is always stored as `books/<sha>.pdf`, whichever of the two folders holds the file.
 
 ## Commands
 
@@ -40,7 +42,8 @@ conda env create -f env.yml          # env StudyAppV4 (never touch V2/V3's Study
 conda activate StudyAppV4
 python -m nltk.downloader punkt_tab stopwords
 pytest                                # tests marked `sources` need the real V2/V3 data
-studyapp ingest articles [--force] [--jobs N] [--limit N]   # PDFs -> pages, chunks
+studyapp ingest articles [--force] [--jobs N] [--batch N] [--limit N]   # PDFs -> pages, chunks
+studyapp ingest books --batch 5 --jobs 2     # books/ then BOOK_ARCHIVE_DIR (D:\); needs the drive
 studyapp ingest fallback [--force]    # V2/V3 text, only for documents with no PDF text
 studyapp stats
 ```
