@@ -6,6 +6,7 @@ banned_word set (line 71) is added to the stopwords as HANDOFF.md asks.
 """
 from __future__ import annotations
 
+import itertools
 import re
 import unicodedata
 from collections import defaultdict
@@ -69,6 +70,17 @@ def tokenize(text: str) -> dict[str, int]:
 # small/fullwidth hyphen-minus are folded to "-" by NFKC already).
 _DASH_RE = re.compile(r"[-‐-―−]")
 _SPACE_RE = re.compile(r"\s+")
+
+
+_ALPHA_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+
+
+def text_status(text: str, min_words: int) -> str:
+    """'ok' if `text` has at least `min_words` alphabetic words, else 'empty'
+    (a scan whose text layer is page numbers or OCR noise). Stops counting
+    at `min_words`, so it is cheap on a long book."""
+    n = sum(1 for _ in itertools.islice(_ALPHA_WORD_RE.finditer(text), min_words))
+    return "ok" if n >= min_words else "empty"
 
 
 def normalize_phrase(phrase: str) -> str:

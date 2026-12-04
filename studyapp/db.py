@@ -1,11 +1,14 @@
 """Schema, migrations and build_state fingerprints.
 
-Schema follows ARCHITECTURE.md "Schema (core)", with two additions for M0:
+Schema follows ARCHITECTURE.md "Schema (core)", with these additions:
 
-- doc_text: the full text each document's chunks point into (char offsets).
-  Bootstrap has no page boundaries, so chunk text = doc_text.text[start:end].
-- doc_sources: which corpus (V2, V3 or both) a document came from. One
-  documents row per SHA-256, but both provenances kept.
+- doc_text: the full text each document's chunks point into (char offsets),
+  chunk text = doc_text.text[start:end]. For PDF-extracted documents it is the
+  pages joined by "\\f"; bootstrap documents have no page boundaries.
+- doc_sources: which bootstrap corpus (V2, V3 or both) a document's fallback
+  text came from.
+- file_names: the original download names (the V2/V3 name maps).
+- documents.text_source / file_size / file_mtime_ns / extract_version.
 
 chunks_fts is left to M4: its content mode (contentless vs external content on
 doc_text) is a search-layer decision, and nothing before M4 queries it.
@@ -28,8 +31,24 @@ CREATE TABLE documents (
     page_count  INTEGER,
     source_path TEXT,                             -- PDF path relative to STUDYAPP_ROOT
     text_status TEXT NOT NULL CHECK(text_status IN ('ok','empty')),
+    -- 'pdf': extracted here, page by page. 'v2'/'v3': bootstrap fallback, no pages.
+    text_source TEXT NOT NULL CHECK(text_source IN ('pdf','v2','v3')),
+    file_size       INTEGER,                      -- PDF stamp at extraction: an unchanged
+    file_mtime_ns   INTEGER,                      -- file is skipped without being opened
+    extract_version INTEGER,
     ingested_at TEXT NOT NULL
 );
+
+-- Original download names, keyed by the hash the file was renamed to. Replaces
+-- books/_original_names.json and V3 data/article_hashes.json as the record, so
+-- they survive V2/V3 being deleted. No FK: a name can precede ingestion.
+CREATE TABLE file_names (
+    doc_id TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('books','articles')),
+    seq    INTEGER NOT NULL,      -- order in the source map; the first is the title
+    name   TEXT NOT NULL,
+    PRIMARY KEY (doc_id, source, name)
+) WITHOUT ROWID;
 
 CREATE TABLE doc_sources (
     doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,

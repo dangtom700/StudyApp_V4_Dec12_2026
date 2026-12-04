@@ -1,0 +1,148 @@
+import hashlib
+import os
+
+import pymupdf
+import pytest
+
+from studyapp.corpus.chunk import Chunk, page_span, page_starts
+from studyapp.ingest.bootstrap import bootstrap
+from studyapp.ingest.pdf import PAGE_SEP, ingest_pdfs
+
+DOI = "10.1016/j.jpowsour.2024.234567"
+
+
+def _make_pdf(pages: list[str]) -> bytes:
+    doc = pymupdf.open()
+    for text in pages:
+        page = doc.new_page()
+        # One short line per 10 words, small font, so every word lands on the page.
+        words = text.split()
+        lines = [" ".join(words[i:i + 10]) for i in range(0, len(words), 10)]
+        page.insert_text((36, 36), "\n".join(lines), fontsize=4)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _words(prefix: str, n: int) -> str:
+    return " ".join(f"{prefix}{i}" for i in range(n))
+
+
+def _put(folder, data: bytes, name: str | None = None):
+    folder.mkdir(parents=True, exist_ok=True)
+    sha = hashlib.sha256(data).hexdigest()
+    path = folder / (name or f"{sha}.pdf")
+    path.write_bytes(data)
+    return sha, path
+
+
+@pytest.fixture
+def article(source_paths):
+    # 3 pages x 700 words; DOI on page 1.
+    data = _make_pdf([f"doi:{DOI} " + _words("alpha", 700), _words("beta", 700), _words("gamma", 700)])
+    sha, path = _put(source_paths.articles_dir, data)
+    return sha, path
+
+
+def _ingest(v4, paths, **kw):
+    return ingest_pdfs(v4, paths, paths.articles_dir, "articles", jobs=1, **kw)
+
+
+def test_page_span_helpers():
+    starts = page_starts(["aaaa", "bb", "cccccc"], sep_len=1)   # "aaaa\fbb\fcccccc"
+    assert starts == [0, 5, 8]
+    assert page_span(Chunk(0, 0, 4, 1), starts) == (1, 1)
+    assert page_span(Chunk(0, 2, 7, 2), starts) == (1, 2)
+    assert page_span(Chunk(0, 5, 14, 2), starts) == (2, 3)
+
+
+def test_pages_text_and_chunk_spans(v4, source_paths, article):
+    sha, _ = article
+    r = _ingest(v4, source_paths)
+    assert (r.seen, r.extracted, r.failed, r.hash_mismatch) == (1, 1, [], [])
+
+    kind, doi, page_count, source, path = v4.execute(
+        "SELECT kind, doi, page_count, text_source, source_path FROM documents WHERE doc_id = ?", (sha,)
+    ).fetchone()
+    assert (kind, doi, page_count, source) == ("article", DOI, 3, "pdf")
+    assert path == f"articles/{sha}.pdf"
+
+    pages = [t for (t,) in v4.execute("SELECT text FROM pages WHERE doc_id = ? ORDER BY page_no", (sha,))]
+    assert len(pages) == 3 and "beta0" in pages[1]
+    text = v4.execute("SELECT text FROM doc_text WHERE doc_id = ?", (sha,)).fetchone()[0]
+    assert text == PAGE_SEP.join(pages)
+
+    chunks = v4.execute(
+        "SELECT char_start, char_end, page_start, page_end FROM chunks WHERE doc_id = ? ORDER BY seq", (sha,)
+    ).fetchall()
+    assert [(ps, pe) for *_, ps, pe in chunks] == [(1, 2), (2, 3)]   # 2,101 words -> 1000 + 1101
+    first_words = [text[s:e].split()[0] for s, e, *_ in chunks]
+    assert first_words[0].startswith("doi:")
+
+
+def test_title_comes_from_name_map(v4, source_paths, article):
+    sha, _ = article
+    source_paths.article_names.write_text(f'{{"{sha}": "Some-Article_2024_JPS.pdf"}}', encoding="utf-8")
+    _ingest(v4, source_paths)
+    assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "Some-Article_2024_JPS"
+    # The name map now lives in V4's database, independent of V3's JSON.
+    assert v4.execute("SELECT count(*) FROM file_names WHERE doc_id = ?", (sha,)).fetchone()[0] == 1
+
+
+def test_unchanged_files_are_skipped_and_changed_ones_redone(v4, source_paths, article):
+    sha, path = article
+    _ingest(v4, source_paths)
+    r = _ingest(v4, source_paths)
+    assert (r.extracted, r.unchanged) == (0, 1)
+
+    # Same name, new bytes (e.g. compressed in place): re-extracted, id kept,
+    # and the stale name reported.
+    path.write_bytes(_make_pdf([_words("delta", 300)]))
+    os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 10**9))
+    r = _ingest(v4, source_paths)
+    assert (r.extracted, r.hash_mismatch) == (1, [sha])
+    assert v4.execute("SELECT page_count FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == 1
+    assert v4.execute("SELECT count(*) FROM pages WHERE doc_id = ?", (sha,)).fetchone()[0] == 1
+
+    assert _ingest(v4, source_paths, force=True).extracted == 1
+
+
+def test_broken_and_unnamed_pdfs_are_reported_not_fatal(v4, source_paths, article):
+    _put(source_paths.articles_dir, b"%PDF-1.7 this is not really a pdf", name="f" * 64 + ".pdf")
+    _put(source_paths.articles_dir, _make_pdf(["x"]), name="Downloaded Name.pdf")
+    r = _ingest(v4, source_paths)
+    assert r.extracted == 1
+    assert [doc_id for doc_id, _ in r.failed] == ["f" * 64]
+    assert r.not_hash_named == ["Downloaded Name.pdf"]
+    assert v4.execute("SELECT count(*) FROM documents WHERE doc_id = ?", ("f" * 64,)).fetchone()[0] == 0
+
+
+def test_scanned_pdf_is_empty_with_pages_but_no_chunks(v4, source_paths):
+    sha, _ = _put(source_paths.articles_dir, _make_pdf(["1", "2", "iii"]))
+    _ingest(v4, source_paths)
+    status, pages = v4.execute("SELECT text_status, page_count FROM documents WHERE doc_id = ?", (sha,)).fetchone()
+    assert (status, pages) == ("empty", 3)
+    assert v4.execute("SELECT count(*) FROM chunks WHERE doc_id = ?", (sha,)).fetchone()[0] == 0
+
+
+def test_fallback_never_overwrites_pdf_text(v4, source_paths, article):
+    sha, _ = article
+    # Pretend V3 also had this article (page-less text).
+    import sqlite3
+    v3 = sqlite3.connect(source_paths.v3_db)
+    v3.execute("INSERT INTO file_info VALUES (?,?,?,?,?,?)", (DOI, "x", "x", sha, 3, "2026-01-02"))
+    v3.execute("INSERT INTO article_text VALUES (?,?)", (DOI, "page-less text " * 100))
+    v3.commit()
+    v3.close()
+
+    _ingest(v4, source_paths)
+    r = bootstrap(v4, source_paths)
+    assert r.has_pdf_text == 1
+    assert v4.execute("SELECT text_source FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "pdf"
+    assert v4.execute("SELECT count(*) FROM pages WHERE doc_id = ?", (sha,)).fetchone()[0] == 3
+
+
+def test_parallel_extraction_matches_serial(v4, source_paths, article):
+    _put(source_paths.articles_dir, _make_pdf([_words("omega", 50)]))
+    r = ingest_pdfs(v4, source_paths, source_paths.articles_dir, "articles", jobs=2)
+    assert r.extracted == 2 and not r.failed

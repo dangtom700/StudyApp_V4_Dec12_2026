@@ -1,6 +1,7 @@
 from conftest import ARTICLE_TEXT, SHA_ARTICLE, SHA_BOOK, SHA_BOTH, SHA_EMPTY, SHA_V3_BOOK
 
-from studyapp.ingest.bootstrap import bootstrap, corpus_counts
+from studyapp.corpus.stats import corpus_counts
+from studyapp.ingest.bootstrap import bootstrap
 
 TABLES = ["documents", "doc_sources", "doc_text", "chunks", "build_state"]
 

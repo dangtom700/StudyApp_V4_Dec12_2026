@@ -14,9 +14,7 @@ an unchanged run skip reading the text altogether.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
-import re
 import sqlite3
 import unicodedata
 from dataclasses import dataclass, field
@@ -26,6 +24,7 @@ from pathlib import Path
 from studyapp import db
 from studyapp.config import EMPTY_TEXT_MIN_WORDS, Paths
 from studyapp.corpus.chunk import chunk_text
+from studyapp.text import text_status
 from studyapp.ingest.identity import (
     clean_title,
     doi_from_v3_file_id,
@@ -35,7 +34,6 @@ from studyapp.ingest.identity import (
 
 STAGE = "bootstrap"
 COMMIT_EVERY = 200
-_ALPHA_WORD_RE = re.compile(r"[^\W\d_]{2,}")
 
 
 @dataclass
@@ -53,6 +51,7 @@ class BootstrapResult:
     updated: int = 0
     rechunked: int = 0
     unchanged: int = 0
+    has_pdf_text: int = 0   # left alone: extracted from its PDF, with pages
     skipped_stage: bool = False
     warnings: list[str] = field(default_factory=list)
 
@@ -95,15 +94,15 @@ def _collect_sources(paths: Paths, v3: sqlite3.Connection | None, result: Bootst
     return sources
 
 
-def _read_text(src: _Source, v3: sqlite3.Connection | None) -> str:
-    """V3's text when it has any (same extractor, already NFKC), else V2's."""
-    text = ""
+def _read_text(src: _Source, v3: sqlite3.Connection | None) -> tuple[str, str]:
+    """(text, 'v3'|'v2'): V3's text when it has any (same extractor, already
+    NFKC), else V2's."""
     if src.v3_file_id is not None and v3 is not None:
         row = v3.execute("SELECT full_text FROM article_text WHERE file_id = ?", (src.v3_file_id,)).fetchone()
-        text = row[0] if row and row[0] else ""
-    if not text.strip() and src.v2_path is not None:
-        text = src.v2_path.read_text(encoding="utf-8", errors="replace")
-    return unicodedata.normalize("NFKC", text)
+        if row and row[0] and row[0].strip():
+            return unicodedata.normalize("NFKC", row[0]), "v3"
+    text = src.v2_path.read_text(encoding="utf-8", errors="replace") if src.v2_path else ""
+    return unicodedata.normalize("NFKC", text), "v2"
 
 
 def _fingerprint(paths: Paths, v3: sqlite3.Connection | None) -> str:
@@ -125,11 +124,6 @@ def _fingerprint(paths: Paths, v3: sqlite3.Connection | None) -> str:
 
 # --- Writing V4 ---------------------------------------------------------------
 
-def _text_status(text: str) -> str:
-    n = sum(1 for _ in itertools.islice(_ALPHA_WORD_RE.finditer(text), EMPTY_TEXT_MIN_WORDS))
-    return "ok" if n >= EMPTY_TEXT_MIN_WORDS else "empty"
-
-
 def _write_chunks(conn: sqlite3.Connection, doc_id: str, text: str, status: str) -> None:
     conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
     if status != "ok":
@@ -143,7 +137,7 @@ def _write_chunks(conn: sqlite3.Connection, doc_id: str, text: str, status: str)
 def _upsert(conn: sqlite3.Connection, meta: dict, text: str, now: str, result: BootstrapResult) -> None:
     doc_id = meta["doc_id"]
     text_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    cols = ("kind", "title", "doi", "page_count", "source_path", "text_status")
+    cols = ("kind", "title", "doi", "page_count", "source_path", "text_status", "text_source")
 
     old = conn.execute(
         f"SELECT {', '.join(cols)} FROM documents WHERE doc_id = ?", (doc_id,)
@@ -198,13 +192,17 @@ def bootstrap(conn: sqlite3.Connection, paths: Paths, force: bool = False, progr
         sources = _collect_sources(paths, v3, result)
         book_titles, article_titles = _book_titles(paths), _article_titles(paths)
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        from_pdf = {r[0] for r in conn.execute("SELECT doc_id FROM documents WHERE text_source = 'pdf'")}
 
         for i, sha in enumerate(sorted(sources), 1):
             src = sources[sha]
+            if sha in from_pdf:
+                result.has_pdf_text += 1
+                continue
             doi = doi_from_v3_file_id(src.v3_file_id) if src.v3_file_id else None
             kind = provisional_kind(doi, src.v2_path is not None, src.v3_page_count)
             preferred, other = (book_titles, article_titles) if kind == "book" else (article_titles, book_titles)
-            text = _read_text(src, v3)
+            text, text_source = _read_text(src, v3)
             meta = {
                 "doc_id": sha,
                 "kind": kind,
@@ -213,7 +211,8 @@ def bootstrap(conn: sqlite3.Connection, paths: Paths, force: bool = False, progr
                 "page_count": src.v3_page_count,
                 # Where the PDF lives (or will, for books moved out in batches).
                 "source_path": paths.rel((paths.articles_dir if src.v3_file_id else paths.books_dir) / f"{sha}.pdf"),
-                "text_status": _text_status(text),
+                "text_status": text_status(text, EMPTY_TEXT_MIN_WORDS),
+                "text_source": text_source,
                 "sources": [
                     *([("v2", paths.rel(src.v2_path))] if src.v2_path else []),
                     *([("v3", src.v3_file_id)] if src.v3_file_id else []),
@@ -234,21 +233,3 @@ def bootstrap(conn: sqlite3.Connection, paths: Paths, force: bool = False, progr
         if v3 is not None:
             v3.close()
 
-
-def corpus_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """The M0 report: counts the plan only estimated."""
-    q = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
-    return {
-        "documents": q("SELECT count(*) FROM documents"),
-        "books": q("SELECT count(*) FROM documents WHERE kind = 'book'"),
-        "articles": q("SELECT count(*) FROM documents WHERE kind = 'article'"),
-        "in_v2": q("SELECT count(*) FROM doc_sources WHERE corpus = 'v2'"),
-        "in_v3": q("SELECT count(*) FROM doc_sources WHERE corpus = 'v3'"),
-        "overlap_v2_v3": q("SELECT count(*) FROM (SELECT doc_id FROM doc_sources GROUP BY doc_id HAVING count(*) = 2)"),
-        "v3_without_doi": q("SELECT count(*) FROM doc_sources WHERE corpus = 'v3' AND ref LIKE 'sha256:%'"),
-        "untitled": q("SELECT count(*) FROM documents WHERE title IS NULL"),
-        "empty_text": q("SELECT count(*) FROM documents WHERE text_status = 'empty'"),
-        "chunks": q("SELECT count(*) FROM chunks"),
-        "book_chunks": q("SELECT count(*) FROM chunks JOIN documents USING(doc_id) WHERE kind = 'book'"),
-        "article_chunks": q("SELECT count(*) FROM chunks JOIN documents USING(doc_id) WHERE kind = 'article'"),
-    }

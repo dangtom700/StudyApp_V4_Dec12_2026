@@ -1,6 +1,6 @@
 # V4 handoff
 
-**Status (2026-12-04):** the design is approved ([ARCHITECTURE.md](ARCHITECTURE.md)) and **no code exists yet**. The next step is milestone **M0**. Read ARCHITECTURE.md first; this file covers only what it leaves out: current state, verified facts and things that will catch you out.
+**Status (2026-12-04):** the design is approved ([ARCHITECTURE.md](ARCHITECTURE.md)) and the **M0 scaffold is built** (16 tests pass); the full bootstrap hasn't been run yet. **V2 and V3 will be deleted from the local disk soon**: see [CLAUDE.md](CLAUDE.md) for what that requires (a self-contained dedupe → compress → ingest → query workflow, and the files to copy out first). Read ARCHITECTURE.md first; this file covers only what it leaves out: current state, verified facts and things that will catch you out.
 
 ## Source data (treat as read-only)
 
@@ -41,15 +41,15 @@ V4 reads from V2 and V3 but never writes to them. Open their databases with `sql
 
 ## Next step: M0 checklist
 
-- [ ] `pyproject.toml` (package `studyapp`, console script `studyapp`), `env.yml` (python 3.12, numpy, scipy, nltk, pymupdf, pytest), `.env.example` with paths to the sources above, `.gitignore` (`data/`, `*.db`, `notes/`).
-- [ ] `studyapp/db.py`: the schema from ARCHITECTURE.md, plus a `build_state` table (pattern from V3 `src/db.py`).
-- [ ] `studyapp/text.py`: `tokenize()` (port as described above) and `normalize_phrase()` (lowercase, NFKC, hyphen → space, collapse whitespace).
-- [ ] `studyapp/ingest/bootstrap.py`:
+- [x] `pyproject.toml` (package `studyapp`, console script `studyapp`), `env.yml` (python 3.12, numpy, scipy, nltk, pymupdf, pytest), `.env.example` with paths to the sources above, `.gitignore` (`data/`, `*.db`, `notes/`).
+- [x] `studyapp/db.py`: the schema from ARCHITECTURE.md, plus a `build_state` table (pattern from V3 `src/db.py`). Added `doc_text` (the text chunk offsets point into) and `doc_sources` (V2/V3 provenance); `chunks_fts` deferred to M4.
+- [x] `studyapp/text.py`: `tokenize()` (port as described above) and `normalize_phrase()` (lowercase, NFKC, hyphen → space, collapse whitespace).
+- [x] `studyapp/ingest/bootstrap.py`:
   - import V2 `raw_text/*.txt` (kind=`book`) and V3 `article_text` (provisional kind from DOI), with titles from both name maps;
   - set `text_status`, and leave `pages` empty;
   - collapse documents with the same SHA-256 into one row.
-- [ ] `studyapp/corpus/chunk.py`: about 1,000-word chunks, no overlap, with character offsets.
-- [ ] Tests:
+- [x] `studyapp/corpus/chunk.py`: about 1,000-word chunks, no overlap, with character offsets.
+- [x] Tests:
   - the tokenizer matches V3 `tokenize` on a sample text;
   - bootstrap is idempotent (a second run changes nothing);
   - the duplicate check collapses a file that is in both corpora.

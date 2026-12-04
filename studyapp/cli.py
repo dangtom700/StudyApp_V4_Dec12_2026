@@ -1,4 +1,9 @@
-"""`studyapp` console script. M0: ingest (bootstrap import) and stats."""
+"""`studyapp` console script.
+
+    studyapp ingest articles   extract ../articles/*.pdf page by page
+    studyapp ingest fallback   import V2/V3 text for documents with no PDF text
+    studyapp stats             corpus counts
+"""
 from __future__ import annotations
 
 import argparse
@@ -6,12 +11,44 @@ import sys
 
 from studyapp import db
 from studyapp.config import load_paths
-from studyapp.ingest.bootstrap import bootstrap, corpus_counts
+from studyapp.corpus.stats import corpus_counts
+from studyapp.ingest.bootstrap import bootstrap
+from studyapp.ingest.pdf import ingest_pdfs
 
 
 def _print_counts(conn) -> None:
     for key, value in corpus_counts(conn).items():
-        print(f"  {key:<16} {value:>9,}")
+        print(f"  {key:<18} {value:>10,}")
+
+
+def _progress(done: int, total: int) -> None:
+    print(f"\r  {done:,}/{total:,} documents", end="", flush=True)
+
+
+def _ingest_articles(conn, paths, args) -> None:
+    print(f"extracting: {paths.articles_dir}")
+    r = ingest_pdfs(conn, paths, paths.articles_dir, "articles",
+                    force=args.force, jobs=args.jobs, limit=args.limit, progress=_progress)
+    print(f"\n{r.seen:,} PDFs: extracted {r.extracted:,}, unchanged {r.unchanged:,}, failed {len(r.failed):,}")
+    for doc_id, error in r.failed[:20]:
+        print(f"  failed  {doc_id}  {error}")
+    if r.hash_mismatch:
+        print(f"{len(r.hash_mismatch):,} file(s) whose bytes no longer hash to their name "
+              f"(changed after renaming), e.g. {r.hash_mismatch[0]}")
+    if r.not_hash_named:
+        print(f"{len(r.not_hash_named):,} PDF(s) not named <sha256>.pdf were skipped, e.g. {r.not_hash_named[0]}")
+
+
+def _ingest_fallback(conn, paths, args) -> None:
+    r = bootstrap(conn, paths, force=args.force, progress=_progress)
+    print()
+    for w in r.warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    if r.skipped_stage:
+        print("inputs unchanged since the last run: nothing to do (--force to recheck)")
+    else:
+        print(f"inserted {r.inserted:,}, updated {r.updated:,}, re-chunked {r.rechunked:,}, "
+              f"unchanged {r.unchanged:,}, left alone (have PDF text) {r.has_pdf_text:,}")
 
 
 def cmd_ingest(args) -> int:
@@ -19,16 +56,7 @@ def cmd_ingest(args) -> int:
     print(f"root: {paths.root}\ndb:   {paths.db}")
     conn = db.connect(paths.db)
     try:
-        progress = lambda done, total: print(f"\r  {done:,}/{total:,} documents", end="", flush=True)  # noqa: E731
-        result = bootstrap(conn, paths, force=args.force, progress=progress)
-        print()
-        for w in result.warnings:
-            print(f"warning: {w}", file=sys.stderr)
-        if result.skipped_stage:
-            print("inputs unchanged since the last run: nothing to do (use --force to recheck every document)")
-        else:
-            print(f"inserted {result.inserted:,}, updated {result.updated:,}, "
-                  f"re-chunked {result.rechunked:,}, unchanged {result.unchanged:,}")
+        {"articles": _ingest_articles, "fallback": _ingest_fallback}[args.source](conn, paths, args)
         _print_counts(conn)
     finally:
         conn.close()
@@ -48,8 +76,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="studyapp")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("ingest", help="import V2 raw_text and V3 article_text (bootstrap)")
-    p.add_argument("--force", action="store_true", help="recheck every document even if inputs look unchanged")
+    p = sub.add_parser("ingest", help="extract text into the corpus")
+    p.add_argument("source", choices=["articles", "fallback"],
+                   help="articles: PDFs in ARTICLES_DIR, page by page; "
+                        "fallback: V2/V3 text for documents with no PDF text")
+    p.add_argument("--force", action="store_true", help="redo every document, even if unchanged")
+    p.add_argument("--jobs", type=int, default=0, help="extraction processes (default: CPUs - 1)")
+    p.add_argument("--limit", type=int, default=None, help="only the first N PDFs (for a trial run)")
     p.set_defaults(func=cmd_ingest)
 
     p = sub.add_parser("stats", help="print corpus counts")
