@@ -1,0 +1,198 @@
+"""Schema, migrations and build_state fingerprints.
+
+Schema follows ARCHITECTURE.md "Schema (core)", with two additions for M0:
+
+- doc_text: the full text each document's chunks point into (char offsets).
+  Bootstrap has no page boundaries, so chunk text = doc_text.text[start:end].
+- doc_sources: which corpus (V2, V3 or both) a document came from. One
+  documents row per SHA-256, but both provenances kept.
+
+chunks_fts is left to M4: its content mode (contentless vs external content on
+doc_text) is a search-layer decision, and nothing before M4 queries it.
+"""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+SCHEMA_V1 = """
+-- L1 Corpus -----------------------------------------------------------------
+CREATE TABLE documents (
+    doc_id      TEXT PRIMARY KEY,                 -- SHA-256 of the PDF bytes
+    kind        TEXT NOT NULL CHECK(kind IN ('book','article')),
+    title       TEXT,
+    doi         TEXT,
+    isbn        TEXT,
+    page_count  INTEGER,
+    source_path TEXT,                             -- PDF path relative to STUDYAPP_ROOT
+    text_status TEXT NOT NULL CHECK(text_status IN ('ok','empty')),
+    ingested_at TEXT NOT NULL
+);
+
+CREATE TABLE doc_sources (
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    corpus TEXT NOT NULL CHECK(corpus IN ('v2','v3')),
+    ref    TEXT NOT NULL,          -- V2: raw_text path (relative); V3: file_info.file_id
+    PRIMARY KEY (doc_id, corpus)
+) WITHOUT ROWID;
+
+CREATE TABLE doc_text (
+    doc_id      TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+    text_sha256 TEXT NOT NULL,     -- change detection: same hash -> nothing to redo
+    text        TEXT NOT NULL
+);
+
+CREATE TABLE pages (
+    doc_id  TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    page_no INTEGER NOT NULL,
+    text    TEXT NOT NULL,
+    PRIMARY KEY (doc_id, page_no)
+);
+
+CREATE TABLE chunks (
+    chunk_id   INTEGER PRIMARY KEY,
+    doc_id     TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL,
+    char_start INTEGER NOT NULL,
+    char_end   INTEGER NOT NULL,
+    page_start INTEGER,
+    page_end   INTEGER,
+    n_tokens   INTEGER NOT NULL,   -- whitespace word count
+    UNIQUE (doc_id, seq)
+);
+
+-- L2 Vocabulary -------------------------------------------------------------
+CREATE TABLE concepts (
+    concept_id INTEGER PRIMARY KEY,
+    pref_label TEXT NOT NULL,
+    source     TEXT NOT NULL CHECK(source IN ('article','wikipedia','manual')),
+    support    INTEGER NOT NULL DEFAULT 0,
+    status     TEXT NOT NULL CHECK(status IN ('active','candidate','rejected'))
+);
+
+CREATE TABLE concept_labels (
+    concept_id INTEGER NOT NULL REFERENCES concepts(concept_id) ON DELETE CASCADE,
+    label      TEXT NOT NULL,
+    kind       TEXT NOT NULL CHECK(kind IN ('pref','alt','acronym')),
+    freq       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (concept_id, label)
+);
+CREATE INDEX concept_labels_label ON concept_labels(label);
+
+CREATE TABLE concept_relations (
+    src    INTEGER NOT NULL REFERENCES concepts(concept_id) ON DELETE CASCADE,
+    dst    INTEGER NOT NULL REFERENCES concepts(concept_id) ON DELETE CASCADE,
+    rel    TEXT NOT NULL CHECK(rel IN ('broader','related')),
+    weight REAL,
+    PRIMARY KEY (src, dst, rel)
+);
+
+CREATE TABLE concept_definitions (
+    concept_id  INTEGER NOT NULL REFERENCES concepts(concept_id) ON DELETE CASCADE,
+    text        TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK(source_kind IN ('mined','wikipedia','manual')),
+    doc_id      TEXT,
+    page_no     INTEGER,
+    url         TEXT,
+    revid       INTEGER,
+    fetched_at  TEXT,
+    score       REAL,
+    is_primary  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE doc_keywords (
+    doc_id      TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    raw_keyword TEXT NOT NULL,
+    concept_id  INTEGER REFERENCES concepts(concept_id) ON DELETE SET NULL,
+    PRIMARY KEY (doc_id, raw_keyword)
+);
+
+-- L3 Indexing ---------------------------------------------------------------
+CREATE TABLE chunk_concepts (
+    chunk_id   INTEGER NOT NULL REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+    concept_id INTEGER NOT NULL REFERENCES concepts(concept_id) ON DELETE CASCADE,
+    lex_hits   INTEGER NOT NULL,
+    vec_score  REAL NOT NULL,
+    score      REAL NOT NULL,
+    PRIMARY KEY (chunk_id, concept_id)
+) WITHOUT ROWID;
+
+CREATE TABLE doc_concepts (
+    doc_id      TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    concept_id  INTEGER NOT NULL REFERENCES concepts(concept_id) ON DELETE CASCADE,
+    score       REAL NOT NULL,
+    coverage    REAL,
+    n_chunks    INTEGER,
+    first_chunk INTEGER,
+    origin      TEXT NOT NULL CHECK(origin IN ('author','inferred')),
+    PRIMARY KEY (doc_id, concept_id, origin)
+) WITHOUT ROWID;
+
+-- Owner data: never rewritten by a rebuild, so no cascades from machine tables.
+CREATE TABLE tag_review (
+    doc_id     TEXT NOT NULL,
+    concept_id INTEGER NOT NULL,
+    verdict    TEXT NOT NULL CHECK(verdict IN ('accept','reject')),
+    at         TEXT NOT NULL,
+    PRIMARY KEY (doc_id, concept_id)
+);
+
+CREATE TABLE user_meta (
+    doc_id      TEXT PRIMARY KEY,
+    read_status TEXT,
+    rating      INTEGER,
+    notes       TEXT,
+    updated_at  TEXT
+);
+
+-- Fingerprint of the inputs each stage last completed on (V3 src/db.py pattern),
+-- so a run with nothing new can skip the stage.
+CREATE TABLE build_state (
+    stage       TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL
+);
+"""
+
+# MIGRATIONS[n] upgrades a database at user_version n to n + 1.
+MIGRATIONS: list[str] = [SCHEMA_V1]
+assert len(MIGRATIONS) == SCHEMA_VERSION
+
+
+def connect(db_path: Path | str) -> sqlite3.Connection:
+    """Open (creating if needed) V4's database and bring its schema up to date."""
+    if str(db_path) != ":memory:":
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys = ON")
+    if str(db_path) != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL")
+    migrate(conn)
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    for target in range(version, SCHEMA_VERSION):
+        with conn:
+            conn.executescript(MIGRATIONS[target])
+            conn.execute(f"PRAGMA user_version = {target + 1}")
+
+
+def connect_readonly(db_path: Path) -> sqlite3.Connection:
+    """Open a V2/V3 source database without any chance of writing to it."""
+    return sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+
+
+def get_fingerprint(conn: sqlite3.Connection, stage: str) -> str | None:
+    row = conn.execute("SELECT fingerprint FROM build_state WHERE stage = ?", (stage,)).fetchone()
+    return row[0] if row else None
+
+
+def set_fingerprint(conn: sqlite3.Connection, stage: str, fingerprint: str) -> None:
+    conn.execute(
+        "INSERT INTO build_state(stage, fingerprint) VALUES (?, ?) "
+        "ON CONFLICT(stage) DO UPDATE SET fingerprint = excluded.fingerprint",
+        (stage, fingerprint),
+    )

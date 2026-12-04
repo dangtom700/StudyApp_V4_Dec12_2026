@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studyapp"
+version = "0.0.1"
+description = "StudyApp V4: one pipeline for books and articles, with concepts learned from article keywords"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "scipy",
+    "nltk",
+    "pymupdf",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+studyapp = "studyapp.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["studyapp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "sources: needs the real V2/V3 data on disk (skipped when absent)",
+]
