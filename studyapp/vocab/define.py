@@ -33,7 +33,8 @@ from studyapp.vocab.profiles import add_rows, build_profiles, save_profiles
 from studyapp.vocab.wikipedia import Client, lead_definitions, load_topics, match_topics
 
 STAGE = "definitions"
-DEFINITIONS_VERSION = 1
+DEFINITIONS_VERSION = 2
+WEAK_MINED = 0.2            # best mined score below this: a relevant Wikipedia lead becomes primary instead
 
 
 @dataclass
@@ -111,13 +112,15 @@ def build_definitions(conn: sqlite3.Connection, db_path: Path, index_dir: Path, 
     result.candidates = len(rows)
     mined = {cid: kept for cid, cands in score_candidates(rows, index, profiles).items() if (kept := best(cands))}
 
-    # 4. Wikipedia leads for active article concepts with neither a mined definition nor a merged topic
+    # 4. Wikipedia leads for active article concepts with neither a good mined
+    # definition (best score >= WEAK_MINED) nor a merged topic.
     topic_defined = {t.merged_into for t in topics if t.merged_into is not None and t.lead}
+    strong = {cid for cid, kept in mined.items() if kept[0].score >= WEAK_MINED}
     # Offline: only pages already cached in wiki_pages.
     client = (client or Client()) if wiki else None
     spelling = _spellings(conn)
     todo = {cid: list(dict.fromkeys(filter(None, (spelling.get(cid), label))))
-            for cid, label in active.items() if cid not in mined and cid not in topic_defined}
+            for cid, label in active.items() if cid not in strong and cid not in topic_defined}
     leads = lead_definitions(conn, index, profiles, todo, client)
     result.requests = client.requests if client else 0
     log(f"definitions: {len(mined)} concepts mined, {len(leads)} from Wikipedia leads")
@@ -157,12 +160,12 @@ def build_definitions(conn: sqlite3.Connection, db_path: Path, index_dir: Path, 
             "INSERT INTO concept_definitions(concept_id, text, source_kind, url, revid, fetched_at, score) "
             "VALUES (?, ?, 'wikipedia', ?, ?, ?, ?)", wiki_rows)
 
-        # 5. primary: manual > mined (best score) > wikipedia
-        rank = {"manual": 0, "mined": 1, "wikipedia": 2}
+        # 5. primary: manual > mined (score >= WEAK_MINED) > wikipedia > weak mined
         choice: dict[int, tuple] = {}
         for rowid, cid, kind, score in conn.execute(
                 "SELECT rowid, concept_id, source_kind, score FROM concept_definitions"):
-            key = (rank[kind], -(score or 0.0), rowid)
+            rank = {"manual": 0, "wikipedia": 2}.get(kind, 1 if (score or 0.0) >= WEAK_MINED else 3)
+            key = (rank, -(score or 0.0), rowid)
             if cid not in choice or key < choice[cid][0]:
                 choice[cid] = (key, rowid, kind)
         conn.execute("UPDATE concept_definitions SET is_primary = 0")

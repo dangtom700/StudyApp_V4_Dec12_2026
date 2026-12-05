@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -298,8 +298,13 @@ CREATE TABLE wiki_pages (
 CREATE INDEX concept_definitions_concept ON concept_definitions(concept_id);
 """
 
+# v8: M3 -- "documents tagged with this concept", best first (review queue, concept pages).
+SCHEMA_V8 = """
+CREATE INDEX doc_concepts_concept ON doc_concepts(concept_id, score);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

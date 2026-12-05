@@ -30,6 +30,7 @@ _ACRONYM_RE = re.compile(r"^[a-z][a-z0-9]{1,9}$")
 _KEEP_PLURAL = frozenset("""
     gas bias lens series species means news physics data media criteria phenomena
     always perhaps thus
+    chaos cosmos ethos pathos logos kudos atlas canvas alias
 """.split())
 
 

@@ -1,0 +1,128 @@
+"""Tagger evaluation (ARCHITECTURE.md "Verification").
+
+Article hold-out (free labels): hide a random 20% of the articles that have
+active-concept keywords, build profiles from the other 80%, tag the hidden
+articles from their text and compare the top tags with their real keywords:
+precision@5 and recall@10. Chunks starting on page 1 are left out, because
+page 1 prints the keywords themselves; this also tags articles the way books
+are tagged, from body text alone. Signals are computed once; every parameter
+set of the grid only rescores them.
+
+P@5 can't reach 1: an article has a median of ~2 active-concept keywords, so
+the ceiling (min(5, |gold|) / 5 on average) is reported with it.
+
+Book check: V2's hand-assigned categories for 830 books
+(fuel-cell-books-hash-to-title.tsv): fuel-cell books should have a fuel-cell
+concept in their top 10, control/modelling books should not.
+"""
+from __future__ import annotations
+
+import csv
+import itertools
+import random
+import sqlite3
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from studyapp.index.rollup import broader_map
+from studyapp.index.tagger import ChunkSignals, Params, doc_tags, load_lexicon, scan
+from studyapp.use.query import load_index
+from studyapp.vocab.profiles import add_rows, build_profiles, load_profiles
+
+HOLDOUT_SHARE = 0.2
+
+
+@dataclass
+class HoldOut:
+    gold: dict[str, set[int]]
+    signals: dict[str, list[ChunkSignals]]
+    wiki: set[int]
+    broader: dict[int, list[int]]
+
+
+@dataclass
+class Score:
+    params: Params
+    docs: int
+    p5: float
+    r10: float
+    ceiling5: float
+
+
+def holdout_signals(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, share: float = HOLDOUT_SHARE,
+                    seed: int = 0, jobs: int = 4, log=print) -> HoldOut:
+    gold: dict[str, set[int]] = {}
+    for doc_id, cid in conn.execute(
+            "SELECT DISTINCT k.doc_id, k.concept_id FROM doc_keywords k JOIN concepts c USING (concept_id) "
+            "JOIN documents d USING (doc_id) WHERE c.status = 'active' AND c.source = 'article' "
+            "AND d.kind = 'article' AND d.text_status = 'ok' ORDER BY k.doc_id, k.concept_id"):
+        gold.setdefault(doc_id, set()).add(cid)
+    docs = sorted(gold)
+    hidden = sorted(random.Random(seed).sample(docs, round(share * len(docs))))
+    log(f"hold-out: {len(hidden):,} of {len(docs):,} articles with active-concept keywords")
+    index = load_index(index_dir)
+    profiles = build_profiles(conn, index, exclude=set(hidden))
+    wiki = {c for (c,) in conn.execute("SELECT concept_id FROM concepts WHERE source = 'wikipedia' AND status = 'active'")}
+    if wiki and (index_dir / "concept_profiles.npz").exists():
+        saved = load_profiles(index_dir)
+        profiles = add_rows(profiles, {c: saved.vector(c) for c in wiki if c in saved.row})
+    del index
+    sigs = dict(scan(db_path, index_dir, profiles, load_lexicon(conn), hidden, jobs=jobs, skip_first_page=True))
+    sigs = {d: s for d, s in sigs.items() if s}            # no body chunks (or no page numbers): can't be judged
+    return HoldOut({d: gold[d] for d in sigs}, sigs, wiki, broader_map(conn))
+
+
+def evaluate(h: HoldOut, params: Params) -> Score:
+    p5 = r10 = ceiling = 0.0
+    for doc_id, sigs in h.signals.items():
+        _, tags = doc_tags(sigs, params, h.wiki, h.broader)
+        ranked = [t.concept_id for t in tags]
+        g = h.gold[doc_id]
+        p5 += len(set(ranked[:5]) & g) / 5
+        r10 += len(set(ranked[:10]) & g) / len(g)
+        ceiling += min(5, len(g)) / 5
+    n = max(len(h.signals), 1)
+    return Score(params, len(h.signals), p5 / n, r10 / n, ceiling / n)
+
+
+GRID = {"alpha": [0.0, 0.25, 0.5, 1.0, 2.0], "tau": [0.05, 0.1, 0.15, 0.2], "gamma": [0.0, 0.25, 0.5]}
+
+
+def grid(h: HoldOut, base: Params = Params(), space: dict = GRID) -> list[Score]:
+    """Every combination of `space` over `base`, best P@5 first (beta stays fixed:
+    only alpha / beta matters for the ranking)."""
+    keys = list(space)
+    scores = [evaluate(h, replace(base, **dict(zip(keys, values)))) for values in itertools.product(*space.values())]
+    return sorted(scores, key=lambda s: (-s.p5, -s.r10))
+
+
+# --- book check ------------------------------------------------------------------
+
+@dataclass
+class BookCheck:
+    fuel_books: int
+    fuel_hits: int           # fuel-cell books with a fuel-cell concept in their top 10
+    control_books: int
+    control_false: int       # control/modelling books with one
+
+
+def book_check(conn: sqlite3.Connection, tsv: Path, fuel_concepts: set[int], top: int = 10) -> BookCheck:
+    with tsv.open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    tagged = {d for (d,) in conn.execute("SELECT DISTINCT doc_id FROM doc_concepts")}
+    r = BookCheck(0, 0, 0, 0)
+    for row in rows:
+        doc_id = row["sha256"]
+        if doc_id not in tagged:
+            continue
+        ranked = {c for (c,) in conn.execute(
+            "SELECT concept_id FROM doc_concepts WHERE doc_id = ? AND origin = 'inferred' "
+            "ORDER BY score DESC LIMIT ?", (doc_id, top))}
+        has = bool(ranked & fuel_concepts)
+        if "fuel-cell" in row["category"]:
+            r.fuel_books += 1
+            r.fuel_hits += has
+        else:
+            r.control_books += 1
+            r.control_false += has
+    return r

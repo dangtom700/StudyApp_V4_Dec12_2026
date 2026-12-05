@@ -24,7 +24,7 @@ from studyapp.vocab.cluster import MIN_SUPPORT, Vocabulary, build_vocabulary
 from studyapp.vocab.hierarchy import broader_pairs, related_pairs
 
 STAGE = "vocab"
-VOCAB_VERSION = 1          # bump when normalize/cluster/hierarchy rules change
+VOCAB_VERSION = 2         # bump when normalize/cluster/hierarchy rules change
 ACRONYM_MIN_DOCS = 2       # pairs stored in acronym_pairs
 
 

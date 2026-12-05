@@ -38,7 +38,7 @@ import math
 import re
 import sqlite3
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -93,7 +93,10 @@ _NAMING_RE = re.compile(r"\b(?:is|are)\s+(?:called|termed|named|known\s+as|refer
 _CLASS_CLAUSE_RE = re.compile(r"\b(?:that|which|whose|where|in\s+which|used|consisting|composed|capable|"
                               r"designed\s+to|made\s+(?:of|from)|with)\b", re.I)
 _SELF_RE = re.compile(r"\b(?:we|our|us|this\s+(?:paper|study|work|article|review|research|chapter|book))\b", re.I)
-_FIGURE_RE = re.compile(r"\b(?:Fig|Figs|Figure|Table|Eq|Eqs|Equation|Section|Chapter)\.?\s*\(?\d", re.I)
+_FIGURE_RE = re.compile(r"\b(?:Fig|Figs|Figure|Table|Eq|Eqs|Equation|Section|Chapter|Ref|Refs|Reference|References)"
+                        r"\.?\s*\(?\d", re.I)
+# Equations: math italics, or what broken PDF fonts map them to (Hangul syllables: "푢(푡)").
+_MATH_CHAR_RE = re.compile("[가-힣∀-⋿" + chr(0x1D400) + "-" + chr(0x1D7FF) + "]")
 # Numeric [3,4-6] or author-year "(Xing et al., 2010b; Gao, 2015)" / "(2020)". No
 # nested repetition: "(?:Author year;)+" backtracked exponentially on book pages
 # with long citation lists (seconds per page, a stuck scan).
@@ -183,6 +186,8 @@ def candidate(sentence: str, labels: LabelIndex) -> tuple[int, str, float, bool]
         return None
     if _SELF_RE.search(sentence) or _FIGURE_RE.search(sentence):
         return None
+    if sentence.count("=") >= 2 or len(_MATH_CHAR_RE.findall(sentence)) >= 3:
+        return None                               # an equation, not a definition in words
     words = sentence.split()
     start = 1 if words[0].lower() in _DETERMINER else 0
     hit = labels.lookup_prefix(words[start:])
@@ -247,24 +252,39 @@ def _scan(doc_ids: list[str]) -> list[tuple]:
 
 def scan_library(db_path: Path, labels: dict[str, int], doc_ids: list[str], jobs: int = 4,
                  batch: int = 50, progress=None) -> list[tuple]:
-    """(concept, sentence, doc, page, kind, words, evaluative) for every candidate."""
+    """(concept, sentence, doc, page, kind, words, penalty, acronym) for every
+    candidate, in the order of `doc_ids` whatever the number of workers:
+    scoring cuts tied candidates by order, so it must not depend on timing."""
     batches = [doc_ids[i:i + batch] for i in range(0, len(doc_ids), batch)]
-    out: list[tuple] = []
+    results: list[list[tuple] | None] = [None] * len(batches)
+    done = 0
     if jobs <= 1:
         _init_worker(str(db_path), labels)
-        results = map(_scan, batches)
+        try:
+            for i, b in enumerate(batches):
+                results[i] = _scan(b)
+                done += len(b)
+                if progress:
+                    progress(done, len(doc_ids))
+        finally:
+            _worker.pop("conn").close()
     else:
+        # Progress as batches finish (map would hide everything behind one slow
+        # batch); results put back in submission order afterwards.
         pool = ProcessPoolExecutor(jobs, initializer=_init_worker, initargs=(str(db_path), labels))
-        results = pool.map(_scan, batches)
-    try:
-        for i, found in enumerate(results, 1):
-            out.extend(found)
-            if progress:
-                progress(min(i * batch, len(doc_ids)), len(doc_ids))
-    finally:
-        if jobs > 1:
-            pool.shutdown()
-    return out
+        try:
+            futures = {pool.submit(_scan, b): (i, len(b)) for i, b in enumerate(batches)}
+            for f in as_completed(futures):
+                i, n = futures[f]
+                results[i] = f.result()
+                done += n
+                if progress:
+                    progress(done, len(doc_ids))
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)    # don't run the queued batches first
+            raise
+        pool.shutdown()
+    return [row for found in results for row in found]
 
 
 # --- scoring -----------------------------------------------------------------

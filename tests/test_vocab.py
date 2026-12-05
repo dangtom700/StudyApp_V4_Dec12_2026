@@ -11,7 +11,7 @@ from studyapp.vocab.normalize import acronym_key, label_key, normalize_keyword, 
 
 @pytest.mark.parametrize("word, singular", [
     ("cells", "cell"), ("batteries", "battery"), ("processes", "process"), ("phases", "phase"),
-    ("dynamics", "dynamics"), ("analysis", "analysis"), ("gas", "gas"), ("status", "status"), ("series", "series"),
+    ("dynamics", "dynamics"), ("chaos", "chaos"), ("atlas", "atlas"), ("analysis", "analysis"), ("gas", "gas"), ("status", "status"), ("series", "series"),
 ])
 def test_singularize(word, singular):
     assert singularize(word) == singular

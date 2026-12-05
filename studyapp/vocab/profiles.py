@@ -81,14 +81,17 @@ def cosine(a: dict[int, float], b: dict[int, float]) -> float:
     return sum(v * b.get(c, 0.0) for c, v in a.items())
 
 
-def build_profiles(conn: sqlite3.Connection, index: Index) -> Profiles:
-    """Profiles of the active article concepts."""
+def build_profiles(conn: sqlite3.Connection, index: Index, exclude: set[str] | None = None) -> Profiles:
+    """Profiles of the active article concepts; `exclude`: documents left out
+    (the evaluation's hidden articles)."""
     row_of_doc = {d: i for i, d in enumerate(index.doc_ids)}
     members: dict[int, list[int]] = {}
     for cid, doc_id in conn.execute(
         "SELECT DISTINCT k.concept_id, k.doc_id FROM doc_keywords k JOIN concepts c USING (concept_id) "
         "WHERE c.status = 'active' AND c.source = 'article'"
     ):
+        if exclude and doc_id in exclude:
+            continue
         r = row_of_doc.get(doc_id)
         if r is not None:
             members.setdefault(cid, []).append(r)

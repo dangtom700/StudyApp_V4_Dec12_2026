@@ -43,6 +43,8 @@ def test_definition_shapes(sentence, expected):
     "Model predictive control is an approach whose results are shown in Fig. 4 for all cases.",   # figure
     "model predictive control is an advanced control method that solves an optimization problem.",  # fragment
     "Supercapacitors store energy and are used widely in many vehicles and buses today.",           # no copula
+    "Supercapacitors are devices whose capacitance is listed in Reference 14 with the deviations.",   # footnote
+    "Model predictive control is defined as 푸 = 학(푸) + 핝 with zero initial condition here.",  # equation
 ])
 def test_not_definitions(sentence):
     assert candidate(sentence, LABELS) is None
@@ -202,3 +204,15 @@ def test_dense_citation_pages_stay_fast():
     sentences(text)
     assert time.time() - t < 0.5
     assert "(Smith et al., 2007)" not in text and "Xing and Gao" in text   # unclosed-by-year list kept, but fast
+
+
+def test_scan_order_does_not_depend_on_workers(v4, source_paths):
+    for i in range(6):
+        _doc(v4, f"{i}" * 64, "article", [], [MPC_DEF, TWIN_DEF])
+    v4.commit()
+    labels = {"model predictive control": 1, "digital twin": 2}
+    from studyapp.vocab.definitions import scan_library
+    docs = [f"{i}" * 64 for i in range(6)]
+    one = scan_library(source_paths.db, labels, docs, jobs=1, batch=1)
+    two = scan_library(source_paths.db, labels, docs, jobs=2, batch=1)
+    assert one == two and [r[2] for r in one] == [d for d in docs for _ in range(2)]

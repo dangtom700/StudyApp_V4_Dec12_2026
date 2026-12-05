@@ -314,6 +314,103 @@ def _resolve_doc(conn, ref: str) -> str:
     return rows[0][0]
 
 
+def cmd_tag(args) -> int:
+    from studyapp.index.tagger import tag_library
+
+    paths = load_paths()
+    directory = index_dir(paths.db)
+    if not (directory / "concept_profiles.npz").exists():
+        raise SystemExit("no concept profiles yet -- run `studyapp define` first")
+    conn = db.connect(paths.db)
+    try:
+        print("tagging chunks with concepts...")
+        r = tag_library(conn, paths.db, directory, force=args.force, jobs=args.jobs, progress=_progress)
+    finally:
+        conn.close()
+    print(f"\n  tagged {r.tagged:,} documents ({r.unchanged:,} unchanged): "
+          f"{r.chunk_tags:,} chunk tags, {r.doc_tags:,} document tags")
+    return 0
+
+
+def cmd_eval(args) -> int:
+    from studyapp.index.evaluate import book_check, evaluate, grid, holdout_signals
+    from studyapp.index.tagger import Params
+    from studyapp.vocab.build import find_concept
+
+    paths = load_paths()
+    conn = db.connect(paths.db)
+    try:
+        if args.books:
+            fuel = {c for c in (find_concept(conn, x) for x in ("fuel cell", "pemfc", "fuel cell system")) if c}
+            r = book_check(conn, paths.fuel_cell_books_tsv, fuel)
+            print(f"fuel-cell books with a fuel-cell concept in their top 10: {r.fuel_hits}/{r.fuel_books}")
+            print(f"control/modelling books with one (false positives): {r.control_false}/{r.control_books}")
+            return 0
+        h = holdout_signals(conn, paths.db, index_dir(paths.db), share=args.share, seed=args.seed, jobs=args.jobs)
+    finally:
+        conn.close()
+    fmt = lambda s: (f"P@5 {s.p5:.3f} (ceiling {s.ceiling5:.3f})  R@10 {s.r10:.3f}  "  # noqa: E731
+                     f"alpha={s.params.alpha} tau={s.params.tau} gamma={s.params.gamma}")
+    print(f"{len(h.signals):,} hidden articles judged")
+    print("current parameters: " + fmt(evaluate(h, Params())))
+    if args.grid:
+        print("best of the grid:")
+        for s in grid(h)[:10]:
+            print("  " + fmt(s))
+    return 0
+
+
+def cmd_tags(args) -> int:
+    from studyapp.index.review import tags_of
+
+    conn = db.connect(load_paths().db)
+    try:
+        doc_id = _resolve_doc(conn, args.doc)
+        kind, title = conn.execute("SELECT kind, title FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        tags = tags_of(conn, doc_id)
+    finally:
+        conn.close()
+    print(f"{KIND_TAG.get(kind, kind)}  {doc_id}\n  {title or '(no recorded name)'}")
+    if not tags:
+        print("\n(no tags -- run `studyapp tag`)")
+    for t in tags[: args.top]:
+        where = f"from p.{t.first_page}" if t.first_page else ""
+        cov = f"{100 * t.coverage:.0f}% of chunks" if t.coverage is not None else ""
+        score = f"{t.score:.2f}" if t.score is not None else "  - "
+        mark = {"accept": " [accepted]"}.get(t.verdict or "", "")
+        print(f"  {score}  {t.origin:<8} {t.label[:50]:<50} {cov:>15}  {where}{mark}")
+    return 0
+
+
+def cmd_review(args) -> int:
+    from studyapp.index.review import review_queue, set_verdict
+    from studyapp.vocab.build import find_concept
+
+    conn = db.connect(load_paths().db)
+    try:
+        if args.verdict:
+            if not (args.doc and args.concept):
+                raise SystemExit("usage: studyapp review accept|reject <hash> <concept>")
+            doc_id = _resolve_doc(conn, args.doc)
+            cid = find_concept(conn, args.concept)
+            if cid is None:
+                raise SystemExit(f"no concept has the label {args.concept!r}")
+            set_verdict(conn, doc_id, cid, args.verdict)
+            print(f"{args.verdict}ed: {args.concept} on {doc_id[:12]}")
+            return 0
+        queue = review_queue(conn, top=args.top)
+    finally:
+        conn.close()
+    if not queue:
+        print("nothing to review")
+    for p in queue:
+        page = f"p.{p.first_page}" if p.first_page else ""
+        print(f"  {p.score:.2f}  {p.doc_id[:12]}  {p.label[:40]:<40} {page:>7}  {(p.title or '')[:60]}")
+    if queue:
+        print("\nstudyapp review accept|reject <hash> <concept>")
+    return 0
+
+
 def cmd_cite(args) -> int:
     from studyapp.corpus.citations import cited_by, cites
 
@@ -564,6 +661,31 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="list the titles, store nothing")
     p.add_argument("--show", type=int, default=20, help="how many to list (default: 20)")
     p.set_defaults(func=cmd_titles)
+
+    p = sub.add_parser("tag", help="tag every chunk with concepts and roll them up per document (M3)")
+    p.add_argument("--force", action="store_true", help="retag every document")
+    p.add_argument("--jobs", type=int, default=4, help="worker processes")
+    p.set_defaults(func=cmd_tag)
+
+    p = sub.add_parser("eval", help="measure the tagger: article hold-out (P@5, R@10) or the fuel-cell book check")
+    p.add_argument("--share", type=float, default=0.2, help="share of articles hidden")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--grid", action="store_true", help="also try a grid of alpha / tau / gamma")
+    p.add_argument("--books", action="store_true", help="check V2's hand-labelled fuel-cell books instead (after `tag`)")
+    p.add_argument("--jobs", type=int, default=4)
+    p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser("tags", help="a document's concept tags, where each starts")
+    p.add_argument("doc", help="file hash (or a unique prefix of it), or a DOI")
+    p.add_argument("--top", type=int, default=20)
+    p.set_defaults(func=cmd_tags)
+
+    p = sub.add_parser("review", help="tags worth a look; or accept/reject one (kept across rebuilds)")
+    p.add_argument("verdict", nargs="?", choices=["accept", "reject"])
+    p.add_argument("doc", nargs="?", help="file hash or prefix")
+    p.add_argument("concept", nargs="?", help="concept label or acronym")
+    p.add_argument("--top", type=int, default=50)
+    p.set_defaults(func=cmd_review)
 
     p = sub.add_parser("cite", help="what a document cites and what cites it, within the library")
     p.add_argument("doc", help="file hash (or a unique prefix of it), or a DOI")
