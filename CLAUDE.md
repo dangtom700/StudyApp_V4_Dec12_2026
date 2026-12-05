@@ -4,7 +4,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-04)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator (98 tests). It hasn't yet run end to end on the full corpus, because the book extraction is still running.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0 is complete; M1 (concept vocabulary) is built** (116 tests). It hasn't yet run end to end on the full corpus, because the book extraction is still running.
 
 | Stage | Module | State |
 |---|---|---|
@@ -18,9 +18,10 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | compress | `prep/compress.py` | Built. Tested with the real Ghostscript 10.07. Imports the V2/V3 compression logs on first run |
 | hash | `prep/hashing.py` | Built and tested |
 | enrich: metadata | `ingest/article_meta.py` | Built and tested. Read-only trial on 9,156 articles: journal 95%, year 99.9%, abstract 97%, keywords 97.5% (median 5; 29k distinct, 2.2k in ≥3 articles) |
-| enrich: citations | `corpus/citations.py` | Built and tested. Trial on the articles: 192k citations, **1,175 in-library links**, **837 missing papers cited by ≥5** of yours |
+| enrich: citations | `corpus/citations.py` | **Done** on all 18,557 documents (books too): 942,994 cited DOIs from 12,423 documents; **1,244 in-library links**; **3,487 missing papers cited by ≥5** of yours (top: LeCun *Deep learning* 72, LSTM 62, Random Forests 58) |
 | passages | `use/passages.py` | Built and tested. Best page + snippet per hit, ~20 ms per document; skips reference lists and the title block |
-| M1–M5 (concept vocabulary, tagging, …) | | Not started |
+| M1 vocabulary | `vocab/` (normalize, acronyms, cluster, hierarchy, build) | **Done** (`studyapp vocab`, same as the trial): 45,266 keyword uses → 27,300 concepts, **2,248 active**; all PEMFC variants in one concept (460 articles), `fuel cell` separate (broader); no labels ≤2 chars; no false merges among 29 multi-head clusters |
+| M2–M5 (profiles/definitions, tagging, search, …) | | Not started |
 
 **To do as soon as `ingest books` finishes, in this order** (stages that write must not overlap; see Gotchas):
 1. ~~`studyapp ingest fallback`~~ done. ~~`preserve_legacy.py --include-failed`~~ not needed (no book failed). ~~`studyapp vectors`~~ done. ~~`studyapp titles`~~ done.
@@ -34,6 +35,10 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 - **V3's ranking had no effective IDF.** Its idf term was multiplied by a stem's share of the corpus (~1e-5), so it ranked by raw-count cosine. V4 uses sublinear TF-IDF cosine instead.
 - **Citation DOIs wrap across lines** in PDF text. Rejoining them is needed, but only where the continuation can be part of a DOI: after a trailing `.`, a capital letter is the next reference's author (`…114274.` ⏎ `Huang, X.`). That was ~40% of naive joins and would have destroyed those citations.
 - **Reference lists win naive passage search** (they are dense with the query's terms). A chunk with ≥30 citation markers per 1,000 words is treated as references: ~99% caught, ~2.5% of body chunks flagged (400-article sample).
+- **Book typesetting breaks DOIs:** U+2010 hyphens serve both as real DOI hyphens (`978‐1‐4939…`) and as line-break hyphens (`j.heli‐` ⏎ `yon`); after a letter it's treated as a break. A DOI suffix with no digit is a stub (all 352 such DOIs with ≥3 citers were). `CITATIONS_VERSION` 3.
+- **Zero-width spaces inside DOIs** (U+200B, inserted by some book publishers for line breaking) broke 65k of the 918k citations from 746 documents; regex `\s` doesn't match them. Citations strip them first (`CITATIONS_VERSION` 2). Inside words they are negligible (0.001%), so text wasn't re-extracted.
+- **A correlated `NOT EXISTS … lower(doi)` was planned as a full index scan per row**: minutes at 918k citations. `missing` uses `NOT IN (SELECT lower(doi) …)` (5.7 s). Check `EXPLAIN QUERY PLAN` for `SCAN` inside correlated subqueries on big tables.
+- **Acronyms in clustering:** an acronym joins only its *dominant* expansion in the text (`soc` → state of charge 349, not solid oxide cell 11), and two expansions of one acronym merge only with the same initials **and** head word (proton exchange / polymer electrolyte membrane fuel cell). An expansion needs evidence in the text: "PEM fuel cell" joins PEMFC only because articles define `PEM`.
 - **Tokenizer speed:** on punctuation-free text, NLTK `word_tokenize` equals `str.split()` plus 6 Treebank splits (`cannot` → `can not`, …). V4's `tokenize` uses that and is ~45× faster, with identical output. It is checked against the frozen V3 output (`tests/golden/`) and against `tokenize_reference` on real text.
 
 ## V2 and V3 will be deleted (owner, 2026-12-04)
@@ -63,6 +68,8 @@ studyapp cite <hash|prefix|DOI>             # what it cites / what cites it, wit
 studyapp missing [--min 5] [--top 50] [--csv FILE]   # most-cited papers you don't have (offline labels)
 studyapp sweep                              # library duplicates, report only
 studyapp titles [--dry-run]                 # title documents with no download name from the PDF itself
+studyapp vocab [--force]                    # M1: concepts from article keywords (after enrich)
+studyapp concept <label|acronym>            # a concept's labels, broader/narrower/related, articles
 studyapp stats
 ```
 
@@ -88,7 +95,8 @@ pytest                                # `sources` tests use the real data and sk
 - V2/V3 databases are opened read-only (`db.connect_readonly`); V4 never writes to them.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v5.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v6.
+- Concept ids are stable across `vocab` rebuilds (an id follows the old concept sharing most labels); an owner's `rejected` status is kept; only `source='article'` concepts are rebuilt. `tag_review` refers to ids, so never renumber concepts.
 - Per-document derived stages (`enrich`) record the `doc_text` hash they processed in `stage_state`; citations resolve to library documents at query time by `lower(doi)`, so nothing is re-parsed when a cited paper is added.
 - Bump `EXTRACT_VERSION` (`ingest/pdf.py`) or `INDEX_VERSION` (`corpus/vectors.py`) when extraction or weighting changes.
 - Only `STUDYAPP_ROOT` in `.env` is absolute. Paths stored in the DB are relative to it.

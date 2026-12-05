@@ -77,3 +77,21 @@ def test_graph_missing_and_incremental(v4):
     # A paper added later links up without re-parsing anything.
     _doc(v4, "d" * 64, "the Nature paper itself", doi=DOI_X)
     assert [d.doc_id for d in cited_by(v4, "d" * 64)] == [B]
+
+
+ZWSP = chr(0x200B)    # zero-width space
+
+
+def test_zero_width_spaces_inside_dois():
+    found = extract_citations("[1] Jumper J. Nature 596 (2021). https://doi.org/10.1038/" + ZWSP + "s41" + ZWSP + "586-021-03819-2\n")
+    assert [c.doi for c in found] == ["10.1038/s41586-021-03819-2"]
+
+
+def test_book_typesetting_hyphens_and_digitless_stubs():
+    hy = chr(0x2010)
+    nl = chr(10)
+    text = (f"[1] A. B, Heliyon 7 (2021). https://doi.org/10.1016/j.heli{hy}{nl}yon.2021.e06543{nl}"
+            f"[2] C. D, Springer. https://doi.org/10.1007/978{hy}1{hy}4939{hy}{nl}2113{hy}3{nl}"
+            f"[3] E. F, PLoS One. https://doi.org/10.1371/journal{nl}")
+    assert [c.doi for c in extract_citations(text)] == ["10.1016/j.heliyon.2021.e06543", "10.1007/978-1-4939-2113-3"]
+    assert is_stub("10.1371/journal.pone") and is_stub("10.1016/j.jclepro")

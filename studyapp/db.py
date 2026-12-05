@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 7
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -271,8 +271,35 @@ CREATE TABLE derived_titles (
 );
 """
 
+# v6: M1 vocabulary -- acronym definitions found in article text (studyapp vocab).
+SCHEMA_V6 = """
+CREATE TABLE acronym_pairs (
+    short     TEXT NOT NULL,       -- acronym key: 'pemfc'
+    long_key  TEXT NOT NULL,       -- normalized expansion: 'proton exchange membrane fuel cell'
+    long_form TEXT NOT NULL,       -- its commonest spelling in the text
+    n_docs    INTEGER NOT NULL,    -- articles defining it
+    PRIMARY KEY (short, long_key)
+);
+"""
+
+# v7: M2 -- Wikipedia lead paragraphs, cached per requested title so a
+# definition rebuild never asks Wikipedia twice (studyapp define).
+SCHEMA_V7 = """
+CREATE TABLE wiki_pages (
+    query          TEXT PRIMARY KEY,   -- the title asked for, lowercased
+    title          TEXT,               -- after redirects; NULL when there is no such page
+    pageid         INTEGER,
+    revid          INTEGER,
+    url            TEXT,
+    extract        TEXT,               -- lead section, plain text
+    disambiguation INTEGER NOT NULL DEFAULT 0,
+    fetched_at     TEXT NOT NULL
+);
+CREATE INDEX concept_definitions_concept ON concept_definitions(concept_id);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

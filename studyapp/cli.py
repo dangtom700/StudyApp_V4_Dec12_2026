@@ -180,6 +180,101 @@ def cmd_enrich(args) -> int:
     return 0
 
 
+def cmd_vocab(args) -> int:
+    from studyapp.vocab.build import build_vocab, find_concept
+
+    conn = db.connect(load_paths().db)
+    try:
+        if not conn.execute("SELECT 1 FROM doc_keywords LIMIT 1").fetchone():
+            raise SystemExit("no author keywords yet -- run `studyapp enrich` first")
+        print("reading acronym definitions in the articles...")
+        r = build_vocab(conn, force=args.force, progress=_progress)
+        if r.skipped:
+            print("keywords and article text unchanged since the last build: nothing to do (--force to rebuild)")
+        else:
+            print(f"\n{r.keyword_uses:,} keyword uses -> {r.concepts:,} concepts, {r.active:,} active "
+                  f"(in >= 3 articles); {r.labels:,} labels; {r.broader:,} broader and {r.related:,} related links; "
+                  f"{r.acronym_pairs:,} acronym definitions; {r.reused_ids:,} concept ids kept from the last build")
+        # M1 acceptance checks (ARCHITECTURE.md).
+        short = conn.execute("SELECT count(*) FROM concept_labels WHERE length(label) <= 2").fetchone()[0]
+        variants = ["pem fuel cell", "pemfc", "proton exchange membrane fuel cell",
+                    "polymer electrolyte membrane fuel cell", "PEM fuel cells"]
+        ids = {v: find_concept(conn, v) for v in variants}
+        one = len({i for i in ids.values()}) == 1 and None not in ids.values()
+        fc = find_concept(conn, "fuel cell")
+        print(f"check: labels of <= 2 chars: {short}")
+        print(f"check: PEMFC variants in one concept: {'yes' if one else 'NO ' + str(ids)}; "
+              f"'fuel cell' separate: {'yes' if fc and fc not in ids.values() else 'NO'}")
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_define(args) -> int:
+    from studyapp.vocab.define import build_definitions
+
+    paths = load_paths()
+    directory = index_dir(paths.db)
+    if not (directory / "doc_tfidf.npz").exists():
+        raise SystemExit("no index yet -- run `studyapp vectors` first")
+    conn = db.connect(paths.db)
+    try:
+        if not conn.execute("SELECT 1 FROM concepts WHERE source = 'article' LIMIT 1").fetchone():
+            raise SystemExit("no concepts yet -- run `studyapp vocab` first")
+        print("scanning every page for definitions (a while on the whole library)...")
+        r = build_definitions(conn, paths.db, directory, paths.v2_wiki_topics, wiki=not args.offline,
+                              force=args.force, jobs=args.jobs, progress=_progress)
+    finally:
+        conn.close()
+    if r.skipped:
+        print("vocabulary and index unchanged since the last run: nothing to do (--force to redo)")
+        return 0
+    pct = lambda n: f"{n:,}/{r.active:,} ({100 * n / max(r.active, 1):.1f}%)"  # noqa: E731
+    print(f"\n{r.candidates:,} candidate sentences -> {r.mined:,} mined definitions")
+    print(f"active concepts with a mined definition: {pct(r.mined_concepts)}")
+    print(f"... with any definition (Wikipedia lead as fallback): {pct(r.defined)}"
+          + (f"; {r.requests} Wikipedia requests" if r.requests else ""))
+    print(f"wiki_topics: {r.topics:,} -> {r.topics_by_label:,} merged by label, {r.topics_by_profile:,} by profile, "
+          f"{r.wiki_concepts:,} kept as Wikipedia concepts")
+    return 0
+
+
+def cmd_concept(args) -> int:
+    from studyapp.vocab.build import concept_view, find_concept
+    from studyapp.vocab.define import definitions_of
+
+    conn = db.connect(load_paths().db)
+    try:
+        cid = find_concept(conn, args.label)
+        if cid is None:
+            raise SystemExit(f"no concept has the label {args.label!r} -- run `studyapp vocab` first?")
+        v = concept_view(conn, cid)
+        defs = definitions_of(conn, cid)
+        docs = conn.execute("SELECT d.doc_id, d.title FROM doc_keywords k JOIN documents d USING (doc_id) "
+                            "WHERE k.concept_id = ? GROUP BY d.doc_id ORDER BY d.title LIMIT ?",
+                            (cid, args.show)).fetchall()
+    finally:
+        conn.close()
+    print(f"[{v.concept_id}] {v.pref}  ({v.status}, author keyword of {v.support:,} article(s))")
+    for d in defs:
+        if d.source_kind == "mined":
+            where = f"{d.doc_id[:12]} p.{d.page_no}  {(d.title or '')[:60]}"
+        else:
+            where = d.url or d.source_kind
+        print(f"  {'definition' if d.is_primary else '      also'}: {d.text}\n{'':16}-- {d.source_kind}, {where}")
+    print("  labels:  " + "; ".join(f"{label} ({kind}, {freq})" for label, kind, freq in v.labels))
+    for heading, items in (("broader", v.broader), ("narrower", v.narrower[: args.show])):
+        if items:
+            print(f"  {heading}: " + "; ".join(name for _, name in items))
+    if v.related:
+        print("  related: " + "; ".join(f"{name} ({w:.1f})" for _, name, w in v.related))
+    if docs:
+        print(f"  articles (first {len(docs)}):")
+        for doc_id, title in docs:
+            print(f"    {doc_id[:12]}  {(title or '')[:80]}")
+    return 0
+
+
 def cmd_titles(args) -> int:
     from studyapp.ingest.titles import fill_missing_titles
 
@@ -408,6 +503,11 @@ def cmd_stats(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Titles and reference text carry characters a Windows console code page
+    # can't encode (zero-width spaces, Greek, CJK): replace them, don't crash.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="studyapp")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -444,6 +544,21 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("enrich", help="parse article metadata and the DOIs every document cites")
     p.add_argument("--force", action="store_true", help="re-parse every document")
     p.set_defaults(func=cmd_enrich)
+
+    p = sub.add_parser("vocab", help="build the concept vocabulary from article keywords (M1)")
+    p.add_argument("--force", action="store_true", help="rebuild even if the inputs are unchanged")
+    p.set_defaults(func=cmd_vocab)
+
+    p = sub.add_parser("define", help="concept profiles, mined definitions, Wikipedia fallback (M2)")
+    p.add_argument("--force", action="store_true", help="redo even if the vocabulary and index are unchanged")
+    p.add_argument("--offline", action="store_true", help="don't ask Wikipedia (cached pages and wiki_topics still used)")
+    p.add_argument("--jobs", type=int, default=4, help="worker processes scanning pages")
+    p.set_defaults(func=cmd_define)
+
+    p = sub.add_parser("concept", help="show a concept: definitions, labels, broader/narrower/related, articles")
+    p.add_argument("label", help="any label or acronym of the concept, e.g. PEMFC")
+    p.add_argument("--show", type=int, default=10, help="how many narrower concepts and articles to list")
+    p.set_defaults(func=cmd_concept)
 
     p = sub.add_parser("titles", help="give documents with no recorded download name a title from the PDF itself")
     p.add_argument("--dry-run", action="store_true", help="list the titles, store nothing")

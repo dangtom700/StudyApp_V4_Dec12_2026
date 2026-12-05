@@ -1,6 +1,6 @@
 # V4 handoff
 
-**Status (2026-12-04):** the design is approved ([ARCHITECTURE.md](ARCHITECTURE.md)) and the **M0 scaffold and the V2/V3 workflow are built** (81 tests pass), plus article metadata, citations and a passage locator; book extraction is still running (status in CLAUDE.md). **V2 and V3 will be deleted from the local disk soon**: see [CLAUDE.md](CLAUDE.md) for what that requires (a self-contained dedupe → compress → ingest → query workflow, and the files to copy out first). Read ARCHITECTURE.md first; this file covers only what it leaves out: current state, verified facts and things that will catch you out.
+**Status (2026-12-04):** the design is approved ([ARCHITECTURE.md](ARCHITECTURE.md)) and **M0 is complete** (the whole library extracted page by page, the V2/V3 workflow rebuilt, plus article metadata, citations and a passage locator) and **M1, the concept vocabulary, is built** (116 tests). Live status in CLAUDE.md. **V2 and V3 will be deleted from the local disk soon**: see [CLAUDE.md](CLAUDE.md) for what that requires (a self-contained dedupe → compress → ingest → query workflow, and the files to copy out first). Read ARCHITECTURE.md first; this file covers only what it leaves out: current state, verified facts and things that will catch you out.
 
 ## Source data (treat as read-only)
 
@@ -53,7 +53,7 @@ V4 reads from V2 and V3 but never writes to them. Open their databases with `sql
   - the tokenizer matches V3 `tokenize` on a sample text;
   - bootstrap is idempotent (a second run changes nothing);
   - the duplicate check collapses a file that is in both corpora.
-- [ ] Report these counts, which the plan only estimated: books, articles, overlap between the two, total chunks, empty-text documents.
+- [x] Counts (2026-12-04, all text extracted from the PDFs page by page except 44 V2-fallback books): **9,401 books, 9,156 articles, 18,557 documents**; overlap between the corpora 0; **1,271,321 chunks** (1,252,134 with page spans) over 3,288,761 pages; empty-text documents 0. Library duplicates (`studyapp sweep`): 187 items held more than once, 191 extra copies.
 
 ## Open questions (not yet decided)
 

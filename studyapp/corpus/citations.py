@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from studyapp.ingest.identity import DOI_RE, clean_doi, is_article_doi
 
 STAGE = "citations"
+CITATIONS_VERSION = 3      # part of the stage marker: bump to re-parse every document
 REF_TEXT_MAX = 300
 _LOOKBACK = 400
 
@@ -39,6 +40,15 @@ _STUB_END = (".", "(", "-", "/", ":", "_")
 _REF_BOUNDARY_RE = re.compile(r"\[\d{1,4}\]|\n[ \t]*\d{1,4}\.[ \t]")
 _DOI_PREFIX_TAIL_RE = re.compile(r"(?i)(?:https?://(?:dx\.)?doi\.org/|doi\s*:?\s*)$")
 _WS_RE = re.compile(r"\s+")
+# Zero-width characters some publishers put inside DOIs to allow line breaks
+# (10.1038/<ZWSP>s41<ZWSP>586...); regex \s doesn't match them.
+_ZERO_WIDTH_RE = re.compile("[" + "".join(map(chr, (0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF))) + "]")
+# Book typesetters use U+2010/U+2011 both for a DOI's own hyphens (978-1-4939...)
+# and for hyphens inserted at a line break (j.heli-NL-yon). After a letter it is
+# a break (journal codes have no hyphens): dropped. Otherwise it becomes "-".
+_UNICODE_HYPHENS = "".join(map(chr, (0x2010, 0x2011)))
+_LETTER_BREAK_HYPHEN_RE = re.compile(rf"(?<=[A-Za-z])[{_UNICODE_HYPHENS}][ \t]*\r?\n[ \t]*")
+_HYPHEN_TABLE = str.maketrans({ch: "-" for ch in _UNICODE_HYPHENS})
 
 
 def _join(m: re.Match) -> str:
@@ -65,7 +75,8 @@ def is_stub(doi: str) -> bool:
     `10.1016/j`, `10.1061/(asce`, `10.1061/(asce)`, `10.1023/a:`."""
     suffix = doi.split("/", 1)[1] if "/" in doi else ""
     return (len(suffix) < 4 or doi.endswith(_STUB_END) or doi.count("(") != doi.count(")")
-            or bool(_BRACKET_ONLY_RE.match(suffix)))
+            or bool(_BRACKET_ONLY_RE.match(suffix))
+            or not any(ch.isdigit() for ch in suffix))     # 10.1371/journal, 10.1016/j.jclepro
 
 
 @dataclass
@@ -77,7 +88,8 @@ class Citation:
 def extract_citations(text: str, own_doi: str | None = None) -> list[Citation]:
     """Distinct DOIs cited in `text`, in order of first appearance, each with
     the text of the reference it ends (<= REF_TEXT_MAX chars)."""
-    text = dewrap(text)
+    text = _ZERO_WIDTH_RE.sub("", text)
+    text = dewrap(_LETTER_BREAK_HYPHEN_RE.sub("", text).translate(_HYPHEN_TABLE))
     own = (own_doi or "").lower()
     out: dict[str, Citation] = {}
     prev_end = 0
@@ -115,7 +127,7 @@ def enrich_citations(conn: sqlite3.Connection, *, force: bool = False, progress=
     ).fetchall()
     todo = []
     for doc_id, doi, sha, done_sha in rows:
-        if not force and sha == done_sha:
+        if not force and f"{sha}/v{CITATIONS_VERSION}" == done_sha:
             result.unchanged += 1
         else:
             todo.append((doc_id, doi, sha))
@@ -127,7 +139,7 @@ def enrich_citations(conn: sqlite3.Connection, *, force: bool = False, progress=
                          [(doc_id, c.doi, c.ref_text) for c in found])
         conn.execute("INSERT INTO stage_state(doc_id, stage, text_sha256) VALUES (?,?,?) "
                      "ON CONFLICT(doc_id, stage) DO UPDATE SET text_sha256 = excluded.text_sha256",
-                     (doc_id, STAGE, sha))
+                     (doc_id, STAGE, f"{sha}/v{CITATIONS_VERSION}"))
         conn.commit()
         result.parsed += 1
         result.citations += len(found)
@@ -194,8 +206,10 @@ def _median_label(texts: list[str]) -> str:
 def missing(conn: sqlite3.Connection, min_citers: int = 5, top: int | None = 50) -> list[Missing]:
     """DOIs cited by at least `min_citers` library documents and not in the library."""
     rows = conn.execute(
+        # NOT IN builds the library's DOI set once; a correlated NOT EXISTS was
+        # planned as a full index scan per citation (minutes at 900k citations).
         "SELECT c.cited_doi, count(DISTINCT c.src_doc) AS n FROM citations c "
-        "WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE lower(d.doi) = c.cited_doi) "
+        "WHERE c.cited_doi NOT IN (SELECT lower(doi) FROM documents WHERE doi IS NOT NULL) "
         "GROUP BY c.cited_doi HAVING n >= ? ORDER BY n DESC, c.cited_doi"
         + (" LIMIT ?" if top else ""),
         (min_citers, top) if top else (min_citers,),
