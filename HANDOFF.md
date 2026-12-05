@@ -1,6 +1,6 @@
 # V4 handoff
 
-**Status (2026-12-04):** the design is approved ([ARCHITECTURE.md](ARCHITECTURE.md)) and the **M0 scaffold is built** (16 tests pass); the full bootstrap hasn't been run yet. **V2 and V3 will be deleted from the local disk soon**: see [CLAUDE.md](CLAUDE.md) for what that requires (a self-contained dedupe → compress → ingest → query workflow, and the files to copy out first). Read ARCHITECTURE.md first; this file covers only what it leaves out: current state, verified facts and things that will catch you out.
+**Status (2026-12-04):** the design is approved ([ARCHITECTURE.md](ARCHITECTURE.md)) and the **M0 scaffold and the V2/V3 workflow are built** (81 tests pass), plus article metadata, citations and a passage locator; book extraction is still running (status in CLAUDE.md). **V2 and V3 will be deleted from the local disk soon**: see [CLAUDE.md](CLAUDE.md) for what that requires (a self-contained dedupe → compress → ingest → query workflow, and the files to copy out first). Read ARCHITECTURE.md first; this file covers only what it leaves out: current state, verified facts and things that will catch you out.
 
 ## Source data (treat as read-only)
 

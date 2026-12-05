@@ -1,0 +1,79 @@
+import hashlib
+
+from studyapp.corpus.citations import (cited_by, cited_by_counts, cites, dewrap, enrich_citations,
+                                       extract_citations, is_stub, missing)
+
+
+def test_dewrap_joins_wrapped_dois_only():
+    assert dewrap("https://doi.org/10.1016/j.\nijhydene.2021.03.117.") == \
+        "https://doi.org/10.1016/j.ijhydene.2021.03.117."
+    assert dewrap("doi:10.1109/TIM.\n2019.2962850") == "doi:10.1109/TIM.2019.2962850"
+    assert dewrap("10.1007/s00603-016-\n1113-y") == "10.1007/s00603-016-1113-y"
+    assert dewrap("10.1061/(ASCE)\nGT.1943-5606.0002") == "10.1061/(ASCE)GT.1943-5606.0002"
+    # A complete DOI, then the next reference's author: not a wrap.
+    kept = "10.1016/j.oceaneng.2023.114274.\nHuang, X., 2024."
+    assert dewrap(kept) == kept
+    kept = "10.1016/j.energy.2020.118830.\nhttps://doi.org/10.1016/j.x.2021.1"
+    assert dewrap(kept) == kept
+
+
+def test_stubs():
+    assert all(is_stub(d) for d in ("10.1016/j", "10.1061/(asce", "10.1061/(asce)", "10.1023/a:", "10.1/ab"))
+    assert not any(is_stub(d) for d in ("10.1016/s0013-4686(24)00377-3", "10.1109/4235.996017"))
+
+
+REFS = (
+    "Our own paper https://doi.org/10.1016/j.own.2026.1 funded by doi:10.13039/501100001809.\n"
+    "References\n"
+    "[1] K. Deb, A. Pratap, A fast and elitist multiobjective genetic algorithm: NSGA-II, IEEE Trans. "
+    "Evol. Comput. 6 (2002) 182-197. https://doi.org/10.1109/4235.996017.\n"
+    "[2] M. Raissi, Physics-informed neural networks, J. Comput. Phys. 378 (2019) 686-707. "
+    "https://doi.org/10.1016/j.\njcp.2018.10.045.\n"
+    "[3] Broken stub https://doi.org/10.1016/j.\n[4] Deb again https://doi.org/10.1109/4235.996017\n"
+)
+
+
+def test_extract_citations_labels_and_filters():
+    found = extract_citations(REFS, own_doi="10.1016/J.OWN.2026.1")
+    assert [c.doi for c in found] == ["10.1109/4235.996017", "10.1016/j.jcp.2018.10.045"]
+    assert found[0].ref_text.startswith("K. Deb, A. Pratap, A fast and elitist")
+    assert found[0].ref_text.endswith("182-197")
+    assert found[1].ref_text.startswith("M. Raissi, Physics-informed")
+
+
+def _doc(conn, doc_id, text, doi=None, kind="article", title=None):
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    conn.execute("INSERT INTO documents(doc_id, kind, title, doi, text_status, text_source, ingested_at) "
+                 "VALUES (?,?,?,?, 'ok', 'pdf', 'now') ON CONFLICT(doc_id) DO NOTHING",
+                 (doc_id, kind, title or doc_id[:4], doi))
+    conn.execute("INSERT INTO doc_text VALUES (?,?,?) ON CONFLICT(doc_id) DO UPDATE SET "
+                 "text_sha256 = excluded.text_sha256, text = excluded.text", (doc_id, sha, text))
+    conn.commit()
+
+
+A, B, C = "a" * 64, "b" * 64, "c" * 64
+DOI_A, DOI_X = "10.1016/j.jpowsour.2020.228000", "10.1038/s41586-021-03482-7"
+
+
+def test_graph_missing_and_incremental(v4):
+    _doc(v4, A, "a paper about fuel cells", doi=DOI_A.upper())          # DOIs match case-insensitively
+    _doc(v4, B, f"[1] A. One, Fuel cells. doi:{DOI_A}\n[2] K. Jiao, Designing PEMFCs, Nature. doi:{DOI_X}")
+    _doc(v4, C, f"[1] Jiao K et al. Designing the next generation of PEM fuel cells. https://doi.org/{DOI_X}",
+         kind="book")
+    r = enrich_citations(v4)
+    assert (r.parsed, r.citations) == (3, 3)
+    assert [d.doc_id for d in cites(v4, B)] == [A]
+    assert [d.doc_id for d in cited_by(v4, A)] == [B]
+    assert cited_by_counts(v4, [A, B]) == {A: 1, B: 0}
+    m = missing(v4, min_citers=2)
+    assert [(x.doi, x.citers) for x in m] == [(DOI_X, 2)]
+    assert "Jiao" in m[0].label
+
+    assert enrich_citations(v4).parsed == 0                              # unchanged
+    _doc(v4, C, "no references any more", kind="book")
+    assert enrich_citations(v4).parsed == 1
+    assert missing(v4, min_citers=2) == []
+
+    # A paper added later links up without re-parsing anything.
+    _doc(v4, "d" * 64, "the Nature paper itself", doi=DOI_X)
+    assert [d.doc_id for d in cited_by(v4, "d" * 64)] == [B]

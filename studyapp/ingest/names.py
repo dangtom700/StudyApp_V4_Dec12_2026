@@ -51,11 +51,15 @@ def refresh_titles(conn: sqlite3.Connection) -> int:
 
 def titles(conn: sqlite3.Connection, prefer: str) -> dict[str, str]:
     """{doc_id: title}: the first name from the `prefer` map ('books' or
-    'articles'), falling back to the other one."""
+    'articles'), falling back to the other one, then to a title derived from
+    the PDF itself (derived_titles, `studyapp titles`) for documents with no
+    recorded name."""
     result: dict[str, str] = {}
     rows = conn.execute(
         "SELECT doc_id, name FROM file_names ORDER BY doc_id, source = ? DESC, seq", (prefer,)
     )
     for doc_id, name in rows:
         result.setdefault(doc_id, clean_title(name))
+    for doc_id, title in conn.execute("SELECT doc_id, title FROM derived_titles"):
+        result.setdefault(doc_id, title)
     return result

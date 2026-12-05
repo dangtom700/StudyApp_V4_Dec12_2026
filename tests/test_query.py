@@ -101,3 +101,22 @@ def test_query_kind_filter(corpus):
     conn, out = corpus
     result = rank(load_index(out), conn, "fuel cell membrane", kind="book")
     assert [h.kind for h in result.hits] == ["book"] and result.hits[0].title == "Fuel Cell Handbook"
+
+
+def test_query_year_journal_filters_and_cited_by(corpus):
+    conn, out = corpus
+    a, b = "a" * 64, "b" * 64
+    conn.executemany("INSERT INTO article_meta(doc_id, journal, journal_code, year) VALUES (?,?,?,?)",
+                     [(a, "Journal of Power Sources", "jpowsour", 2020), (b, "Energy and Buildings", "enbuild", 2025)])
+    conn.execute("UPDATE documents SET doi = '10.1016/j.jpowsour.2020.1' WHERE doc_id = ?", (a,))
+    conn.execute("INSERT INTO citations VALUES (?, '10.1016/j.jpowsour.2020.1', 'ref')", (b,))
+    index = load_index(out)
+    prompt = "fuel cell membrane model predictive control"
+    every = rank(index, conn, prompt)
+    assert {h.kind for h in every.hits} == {"article", "book"}
+    hit_a = next(h for h in every.hits if h.doc_id == a)
+    assert (hit_a.journal, hit_a.year, hit_a.cited_by) == ("Journal of Power Sources", 2020, 1)
+    assert [h.doc_id for h in rank(index, conn, prompt, year_from=2021).hits] == [b]   # books drop out
+    assert [h.doc_id for h in rank(index, conn, prompt, year_to=2020).hits] == [a]
+    assert [h.doc_id for h in rank(index, conn, prompt, journal="POWER").hits] == [a]
+    assert [h.doc_id for h in rank(index, conn, prompt, journal="enbuild").hits] == [b]

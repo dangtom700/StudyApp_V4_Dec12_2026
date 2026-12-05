@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -229,8 +229,50 @@ CREATE TABLE rename_log (
 );
 """
 
+# v4: features beyond V2/V3 -- article metadata, citations (studyapp enrich).
+SCHEMA_V4 = """
+-- Which doc_text version a per-document stage last processed (incremental marker).
+CREATE TABLE stage_state (
+    doc_id      TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    stage       TEXT NOT NULL,     -- meta | citations
+    text_sha256 TEXT NOT NULL,
+    PRIMARY KEY (doc_id, stage)
+);
+
+-- Parsed from an article's first page (Elsevier layout; partial elsewhere).
+CREATE TABLE article_meta (
+    doc_id       TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+    journal      TEXT,
+    journal_code TEXT,             -- from the DOI: 10.1016/j.<code>.YYYY...
+    year         INTEGER,
+    received     TEXT,             -- ISO dates
+    accepted     TEXT,
+    abstract     TEXT
+);
+
+-- DOIs a document's text cites. Resolved to library documents at query time
+-- (lower(documents.doi) = cited_doi), so a newly added paper links up by itself.
+CREATE TABLE citations (
+    src_doc   TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    cited_doi TEXT NOT NULL,       -- cleaned, lowercase
+    ref_text  TEXT,                -- the citing reference, <= 300 chars (offline label)
+    PRIMARY KEY (src_doc, cited_doi)
+);
+CREATE INDEX citations_doi ON citations(cited_doi);
+CREATE INDEX documents_doi_lower ON documents(lower(doi));
+"""
+
+# v5: titles for documents with no recorded download name (studyapp titles).
+SCHEMA_V5 = """
+CREATE TABLE derived_titles (
+    doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+    title  TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('pdf-metadata', 'first-page'))
+);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

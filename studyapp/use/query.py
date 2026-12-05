@@ -47,6 +47,10 @@ class Hit:
     title: str | None
     doc_id: str
     terms: list[str] = field(default_factory=list)   # stems contributing most
+    journal: str | None = None
+    year: int | None = None
+    cited_by: int = 0                                 # library documents citing it
+    passage: object = None                            # passages.Passage, for the top hits
 
 
 @dataclass
@@ -84,14 +88,41 @@ def rank(
     top: int | None = 20,
     kind: str | None = None,
     explain_terms: int = 3,
+    *,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    journal: str | None = None,
+    passages: int = 20,
 ) -> QueryResult:
+    """Year and journal filters apply to article metadata (`studyapp enrich`):
+    documents without it (books) drop out when either is given. Passages are
+    located for the first `passages` hits."""
+    from studyapp.corpus.citations import cited_by_counts
+    from studyapp.use.passages import best_passage
+
     q, n_terms, ignored = prompt_vector(index, text)
     scores = index.matrix @ q
 
-    meta = {doc_id: (k, title) for doc_id, k, title in conn.execute("SELECT doc_id, kind, title FROM documents")}
+    meta = {
+        doc_id: (k, title, jn or code, year, f"{jn or ''} {code or ''}".lower())
+        for doc_id, k, title, jn, code, year in conn.execute(
+            "SELECT d.doc_id, d.kind, d.title, m.journal, m.journal_code, m.year "
+            "FROM documents d LEFT JOIN article_meta m USING (doc_id)")
+    }
+    missing = ("?", None, None, None, "")
     rows = np.flatnonzero(scores > 0)
-    if kind:
-        rows = np.array([r for r in rows if meta.get(index.doc_ids[r], ("",))[0] == kind], dtype=np.int64)
+
+    def keep(r: int) -> bool:
+        k, _, _, year, journal_text = meta.get(index.doc_ids[r], missing)
+        if kind and k != kind:
+            return False
+        if (year_from or year_to) and (year is None or (year_from and year < year_from)
+                                       or (year_to and year > year_to)):
+            return False
+        return not journal or journal.lower() in journal_text
+
+    if kind or year_from or year_to or journal:
+        rows = np.array([r for r in rows if keep(r)], dtype=np.int64)
     n_matching = len(rows)
     rows = rows[np.argsort(-scores[rows], kind="stable")]
     if top is not None:
@@ -100,11 +131,17 @@ def rank(
     hits = []
     for rank_no, r in enumerate(rows, 1):
         doc_id = index.doc_ids[r]
-        k, title = meta.get(doc_id, ("?", None))
+        k, title, jn, year, _ = meta.get(doc_id, missing)
         row = index.matrix.getrow(r)
         contrib = row.data * q[row.indices]
         best = row.indices[np.argsort(-contrib)[:explain_terms]]
-        hits.append(Hit(rank_no, float(scores[r]), k, title, doc_id, [index.stems[c] for c in best]))
+        hits.append(Hit(rank_no, float(scores[r]), k, title, doc_id, [index.stems[c] for c in best],
+                        journal=jn, year=year))
+    counts = cited_by_counts(conn, [h.doc_id for h in hits])
+    for h in hits:
+        h.cited_by = counts.get(h.doc_id, 0)
+        if h.rank <= passages:
+            h.passage = best_passage(conn, index, q, h.doc_id)
     return QueryResult(hits, n_terms, ignored, n_matching)
 
 

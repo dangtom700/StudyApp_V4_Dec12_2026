@@ -1,12 +1,15 @@
 """`studyapp` console script.
 
     studyapp add articles|books        new downloads end to end:
-        dedupe -> compress -> hash -> ingest -> vectors   (each also runs alone)
+        dedupe -> compress -> hash -> ingest -> enrich -> vectors   (each also runs alone)
     studyapp ingest articles   extract ../articles/*.pdf page by page
     studyapp ingest books      extract book PDFs (books/, then BOOK_ARCHIVE_DIR) page by page
     studyapp ingest fallback   import V2/V3 text for documents with no PDF text
     studyapp vectors           tokenize new/changed documents, rebuild the TF-IDF index
+    studyapp enrich            article metadata (journal, year, abstract, keywords) + citations
     studyapp query [FILE]      rank books and articles against a prompt (default: PROMPT.txt)
+    studyapp cite HASH         what a document cites, and what cites it, in the library
+    studyapp missing           papers the library cites most but doesn't have
     studyapp stats             corpus counts
 """
 from __future__ import annotations
@@ -120,7 +123,9 @@ def cmd_query(args) -> int:
     index = load_index(directory)
     conn = db.connect(paths.db)
     try:
-        result = rank(index, conn, text, top=None if args.all else args.top, kind=args.kind)
+        result = rank(index, conn, text, top=None if args.all else args.top, kind=args.kind,
+                      year_from=args.year_from, year_to=args.year_to, journal=args.journal,
+                      passages=0 if args.no_passages else 20)
         missing = unindexed_count(conn, index)
     finally:
         conn.close()
@@ -140,8 +145,126 @@ def cmd_query(args) -> int:
     for h in result.hits:
         print(f"{h.rank:>4}  {h.score:>6.4f}  {KIND_TAG.get(h.kind, h.kind):<7}  {h.doc_id}")
         print(f"{indent}{h.title or '(no recorded name)'}")
+        about = [str(x) for x in (h.journal, h.year) if x]
+        if h.cited_by:
+            about.append(f"cited by {h.cited_by} of your documents")
+        if about:
+            print(f"{indent}{' · '.join(about)}")
+        if h.passage is not None:
+            ps = h.passage
+            where = f"p. {ps.page}" if ps.page is not None else f"part {ps.chunk_seq + 1}"
+            print(f"{indent}{where}: \u201c{ps.snippet}\u201d")
         if args.explain:
             print(f"{indent}matched on: {', '.join(h.terms)}")
+    return 0
+
+
+def _run_enrich(conn, args) -> None:
+    from studyapp.corpus.citations import enrich_citations
+    from studyapp.ingest.article_meta import enrich_meta
+
+    force = getattr(args, "force", False)
+    m = enrich_meta(conn, force=force, progress=_progress)
+    print(f"\n  metadata: parsed {m.parsed:,} article(s), unchanged {m.unchanged:,}; "
+          f"journal {m.with_journal:,}, keywords {m.with_keywords:,}, abstract {m.with_abstract:,}")
+    c = enrich_citations(conn, force=force, progress=_progress)
+    print(f"\n  citations: parsed {c.parsed:,} document(s), unchanged {c.unchanged:,}; {c.citations:,} DOIs cited")
+
+
+def cmd_enrich(args) -> int:
+    conn = db.connect(load_paths().db)
+    try:
+        _run_enrich(conn, args)
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_titles(args) -> int:
+    from studyapp.ingest.titles import fill_missing_titles
+
+    paths = load_paths()
+    conn = db.connect(paths.db)
+    try:
+        r = fill_missing_titles(conn, paths, dry_run=args.dry_run)
+    finally:
+        conn.close()
+    by_source: dict[str, int] = {}
+    for _, source, _ in r.filled:
+        by_source[source] = by_source.get(source, 0) + 1
+    verb = "would fill" if args.dry_run else "filled"
+    print(f"documents without a recorded name: {verb} {len(r.filled):,} "
+          f"({', '.join(f'{n:,} from {s}' for s, n in sorted(by_source.items())) or 'none'}), "
+          f"unresolved {len(r.unresolved):,}")
+    for doc_id, source, title in r.filled[: args.show]:
+        print(f"  [{source:<12}] {doc_id[:12]}  {title[:90]}")
+    for doc_id in r.unresolved:
+        print(f"  [unresolved  ] {doc_id}")
+    return 0
+
+
+def _resolve_doc(conn, ref: str) -> str:
+    """A full hash, a unique hash prefix (>= 6 chars), or a DOI."""
+    ref = ref.strip().lower().removesuffix(".pdf")
+    if ref.startswith("10."):
+        row = conn.execute("SELECT doc_id FROM documents WHERE lower(doi) = ? ORDER BY doc_id", (ref,)).fetchone()
+        if row:
+            return row[0]
+        raise SystemExit(f"no document with DOI {ref}")
+    if len(ref) < 6:
+        raise SystemExit("give at least 6 characters of the hash")
+    rows = conn.execute("SELECT doc_id FROM documents WHERE doc_id LIKE ? LIMIT 3", (ref + "%",)).fetchall()
+    if len(rows) != 1:
+        raise SystemExit(f"{'no' if not rows else 'more than one'} document matches {ref!r}")
+    return rows[0][0]
+
+
+def cmd_cite(args) -> int:
+    from studyapp.corpus.citations import cited_by, cites
+
+    conn = db.connect(load_paths().db)
+    try:
+        doc_id = _resolve_doc(conn, args.doc)
+        kind, title, doi = conn.execute("SELECT kind, title, doi FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        out, back = cites(conn, doc_id), cited_by(conn, doc_id)
+        n_refs = conn.execute("SELECT count(*) FROM citations WHERE src_doc = ?", (doc_id,)).fetchone()[0]
+    finally:
+        conn.close()
+    print(f"{KIND_TAG.get(kind, kind)}  {doc_id}\n  {title or '(no recorded name)'}" + (f"\n  doi:{doi}" if doi else ""))
+    if not n_refs and not out:
+        print("\n(no citations recorded -- run `studyapp enrich`)")
+    for heading, items in ((f"Cites, in your library ({len(out)} of {n_refs} DOIs it cites)", out),
+                           (f"Cited by, in your library ({len(back)})", back)):
+        print(f"\n{heading}:")
+        for item in items:
+            print(f"  {KIND_TAG.get(item.kind, item.kind):<7}  {item.doc_id}  {(item.title or '')[:70]}")
+        if not items:
+            print("  (none)")
+    return 0
+
+
+def cmd_missing(args) -> int:
+    import csv
+
+    from studyapp.corpus.citations import missing
+
+    conn = db.connect(load_paths().db)
+    try:
+        items = missing(conn, args.min, None if args.csv else args.top)
+    finally:
+        conn.close()
+    if args.csv:
+        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["citers", "doi", "url", "reference"])
+            w.writerows([m.citers, m.doi, f"https://doi.org/{m.doi}", m.label] for m in items)
+        print(f"{len(items):,} DOIs cited by >= {args.min} of your documents and not in the library -> {args.csv}")
+        return 0
+    print(f"Cited by >= {args.min} of your documents, not in the library (top {len(items)}):\n")
+    for m in items:
+        print(f"{m.citers:>4}  https://doi.org/{m.doi}")
+        if m.label:
+            print(f"      {m.label[:160]}")
     return 0
 
 
@@ -254,22 +377,24 @@ def cmd_hash(args) -> int:
 
 
 def cmd_add(args) -> int:
-    """New downloads, end to end: dedupe -> compress -> hash -> ingest -> vectors."""
+    """New downloads, end to end: dedupe -> compress -> hash -> ingest -> enrich -> vectors."""
     paths = load_paths()
     conn = db.connect(paths.db)
     try:
-        print("[1/5] dedupe");   _run_dedupe(conn, paths, args)
-        print("[2/5] compress"); _run_compress(conn, paths, args)
-        print("[3/5] hash");     _run_hash(conn, paths, args)
+        print("[1/6] dedupe");   _run_dedupe(conn, paths, args)
+        print("[2/6] compress"); _run_compress(conn, paths, args)
+        print("[3/6] hash");     _run_hash(conn, paths, args)
         if args.dry_run:
             print("--dry-run: stopping before ingest; nothing was changed")
             return 0
-        print("[4/5] ingest")
+        print("[4/6] ingest")
         args.force, args.limit, args.batch = False, None, 8
         (_ingest_articles if args.corpus == "articles" else _ingest_books)(conn, paths, args)
+        print("[5/6] enrich")
+        _run_enrich(conn, args)
     finally:
         conn.close()
-    print("[5/5] vectors")
+    print("[6/6] vectors")
     return cmd_vectors(argparse.Namespace(jobs=args.jobs, force=False))
 
 
@@ -310,7 +435,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="show every matching document")
     p.add_argument("--kind", choices=["book", "article"], help="only books or only articles")
     p.add_argument("--explain", action="store_true", help="show the stems each result matched on")
+    p.add_argument("--year-from", type=int, help="only articles from this year on (needs `enrich`)")
+    p.add_argument("--year-to", type=int, help="only articles up to this year")
+    p.add_argument("--journal", help="only articles whose journal name or code contains this text")
+    p.add_argument("--no-passages", action="store_true", help="skip locating the best page in each hit")
     p.set_defaults(func=cmd_query)
+
+    p = sub.add_parser("enrich", help="parse article metadata and the DOIs every document cites")
+    p.add_argument("--force", action="store_true", help="re-parse every document")
+    p.set_defaults(func=cmd_enrich)
+
+    p = sub.add_parser("titles", help="give documents with no recorded download name a title from the PDF itself")
+    p.add_argument("--dry-run", action="store_true", help="list the titles, store nothing")
+    p.add_argument("--show", type=int, default=20, help="how many to list (default: 20)")
+    p.set_defaults(func=cmd_titles)
+
+    p = sub.add_parser("cite", help="what a document cites and what cites it, within the library")
+    p.add_argument("doc", help="file hash (or a unique prefix of it), or a DOI")
+    p.set_defaults(func=cmd_cite)
+
+    p = sub.add_parser("missing", help="papers your documents cite most that the library doesn't have")
+    p.add_argument("--min", type=int, default=5, help="cited by at least N documents (default: 5)")
+    p.add_argument("--top", type=int, default=50, help="list the top N (default: 50)")
+    p.add_argument("--csv", type=Path, help="write every match to this CSV file instead")
+    p.set_defaults(func=cmd_missing)
 
     corpus_help = "which library's new downloads: articles/ or books/"
 
@@ -341,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_hash)
 
-    p = sub.add_parser("add", help="new downloads end to end: dedupe, compress, hash, ingest, vectors")
+    p = sub.add_parser("add", help="new downloads end to end: dedupe, compress, hash, ingest, enrich, vectors")
     p.add_argument("corpus", choices=["articles", "books"], help=corpus_help)
     p.add_argument("--preset", default="ebook", choices=["screen", "ebook", "printer", "prepress"])
     p.add_argument("--jobs", type=int, default=0, help="worker processes")
