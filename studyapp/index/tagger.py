@@ -26,12 +26,13 @@ or parameters retag everything).
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import re
 import sqlite3
 import unicodedata
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -40,23 +41,24 @@ import numpy as np
 import scipy.sparse as sp
 
 from studyapp import db
-from studyapp.index.rollup import DocTag, broader_map, rollup
+from studyapp.index.rollup import DocTag, broader_map, concept_weights, rollup
 from studyapp.text import tokenize
 from studyapp.vocab.normalize import singularize
-from studyapp.vocab.profiles import Profiles, load_profiles
+from studyapp.vocab.profiles import Profiles, digest, load_profiles, restrict
 
 STAGE = "tags"
-TAGGER_VERSION = 1
+TAGGER_VERSION = 2
 MAX_LABEL_WORDS = 8
 MIN_SIGNAL_VEC = 0.03       # signals kept for scoring: lex >= 1 or vec >= this ...
-MAX_SIGNALS = 40            # ... at most this many per chunk
+MAX_SIGNALS = 40            # ... at most this many per chunk (plus any further label hits)
+IN_FLIGHT_PER_JOB = 4       # batches queued per worker
 
 
 @dataclass(frozen=True)
 class Params:
     alpha: float = 0.5      # weight of ln(1 + label hits)
     beta: float = 4.0       # weight of the profile cosine
-    tau: float = 0.10       # profile cosine that tags a chunk without any label hit
+    tau: float = 0.15       # profile cosine that tags a chunk without any label hit
     top_k: int = 8          # tags kept per chunk
     wiki_weight: float = 0.7
     top_share: float = 0.1  # rollup: mean of the top 10% of chunk scores
@@ -81,6 +83,15 @@ def _words(text: str) -> list[str]:
     return _WORD_RE.findall(unicodedata.normalize("NFKC", text))
 
 
+def _as_acronym(token: str) -> bool:
+    """Written as an acronym: every letter a capital, a plural 's' allowed
+    (SOC, PEMFCs, H2, 3D, 5G; not 'soc')."""
+    if len(token) > 2 and token.endswith("s"):
+        token = token[:-1]
+    letters = [ch for ch in token if ch.isalpha()]
+    return bool(letters) and all(ch.isupper() for ch in letters)
+
+
 class Lexicon:
     """Concept labels as word tuples, matched longest first."""
 
@@ -91,6 +102,11 @@ class Lexicon:
         for label, cid, kind in labels:
             key = tuple(_sing(w.lower()) for w in _words(label))
             if not key or len(key) > MAX_LABEL_WORDS or key in self.entries:
+                continue
+            if len(key) == 1 and kind != "acronym":
+                # "control", "model", "energy": in every text, so their hits carry no
+                # information (hold-out: the commonest wrong top-5 tags). Such concepts
+                # are still tagged by their profile.
                 continue
             self.entries[key] = (cid, kind == "acronym")
             self.max_len[key[0]] = max(self.max_len.get(key[0], 0), len(key))
@@ -105,7 +121,7 @@ class Lexicon:
             if longest:
                 for k in range(min(longest, n - i), 0, -1):
                     entry = self.entries.get(tuple(low[i:i + k]))
-                    if entry and (not entry[1] or sum(ch.isupper() for ch in raw[i]) >= 2):
+                    if entry and (not entry[1] or _as_acronym(raw[i])):
                         hits[entry[0]] = hits.get(entry[0], 0) + 1
                         i += k
                         break
@@ -176,16 +192,28 @@ def signals(lexicon: Lexicon, vectorizer: Vectorizer, texts: list[str],
     ids = vectorizer.concept_ids
     out = []
     for r, ((chunk_id, seq, page), text) in enumerate(zip(chunks, texts)):
-        lex = lexicon.count(text)
         row = cos[r]
-        found = {ids[j]: (0, float(row[j])) for j in np.flatnonzero(row >= MIN_SIGNAL_VEC)}
-        for cid, n in lex.items():
+        found: dict[int, tuple[int, float]] = {}
+        for cid, n in lexicon.count(text).items():
             j = vectorizer.column.get(cid)
             found[cid] = (n, float(row[j]) if j is not None else 0.0)
-        if len(found) > MAX_SIGNALS:
-            d = Params()
-            found = dict(sorted(found.items(), key=lambda kv: (-(d.alpha * math.log1p(kv[1][0]) + d.beta * kv[1][1]),
-                                                               kv[0]))[:MAX_SIGNALS])
+        # Then the closest profiles, up to MAX_SIGNALS in all (ties by concept id).
+        # Independent of the scoring parameters, so the evaluation grid sees the same
+        # candidates for every alpha. With ~4,000 concepts, ~1,400 per chunk pass
+        # MIN_SIGNAL_VEC: select with numpy instead of building and sorting them all.
+        room = MAX_SIGNALS - len(found)
+        if room > 0:
+            cand = np.flatnonzero(row >= MIN_SIGNAL_VEC)
+            if found:
+                cand = cand[np.isin(cand, [vectorizer.column[c] for c in found if c in vectorizer.column], invert=True)]
+            if len(cand) > room:
+                vals = row[cand]
+                kth = np.partition(vals, len(vals) - room)[len(vals) - room]       # the room-th largest
+                above = cand[vals > kth]
+                ties = sorted(cand[vals == kth], key=lambda j: ids[j])[:room - len(above)]
+                cand = [*above, *ties]
+            for j in cand:
+                found[ids[j]] = (0, float(row[j]))
         out.append(ChunkSignals(chunk_id, seq, page, found))
     return out
 
@@ -266,10 +294,19 @@ def scan(db_path: Path, index_dir: Path, profiles: Profiles, lexicon: Lexicon, d
         finally:
             _worker.pop("conn").close()
         return
+    # A bounded window of batches in flight: if the writer falls behind, finished
+    # signals don't pile up in memory (a full library is 1.27 M chunks).
     pool = ProcessPoolExecutor(jobs, initializer=_init_worker, initargs=args)
+    pending, queue = set(), iter(batches)
     try:
-        for f in as_completed([pool.submit(_signals_batch, b) for b in batches]):
-            yield from f.result()
+        for b in itertools.islice(queue, jobs * IN_FLIGHT_PER_JOB):
+            pending.add(pool.submit(_signals_batch, b))
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for f in done:
+                for b in itertools.islice(queue, 1):
+                    pending.add(pool.submit(_signals_batch, b))
+                yield from f.result()
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)
         raise
@@ -286,14 +323,31 @@ class TagResult:
     doc_tags: int = 0
 
 
-def _fingerprint(conn: sqlite3.Connection, params: Params) -> str:
-    return f"v{TAGGER_VERSION}/{params.fingerprint()}/{db.get_fingerprint(conn, 'definitions')}"
+def _fingerprint(conn: sqlite3.Connection, params: Params, profiles: Profiles) -> str:
+    """Everything the tags depend on: labels (vocab), idf (vectors), the profiles
+    themselves, and the parameters. Not the definitions: re-mining them doesn't retag."""
+    return (f"v{TAGGER_VERSION}/{params.fingerprint()}/{db.get_fingerprint(conn, 'vocab')}/"
+            f"{db.get_fingerprint(conn, 'vectors')}/{digest(profiles)}")
+
+
+def _round(x: float | None) -> float | None:
+    return None if x is None else round(x, 4)
+
+
+class StaleProfiles(RuntimeError):
+    pass
 
 
 def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, params: Params = Params(),
                 force: bool = False, jobs: int = 4, progress=None) -> TagResult:
+    from studyapp.vocab.define import profiles_current
+    if not profiles_current(conn):
+        raise StaleProfiles("the concept profiles predate the vocabulary or the index -- run `studyapp define` first")
     result = TagResult()
-    fp = _fingerprint(conn, params)
+    # Rows of concepts deleted or rejected since (an owner's 'rejected' Wikipedia concept) are dropped.
+    active = {c for (c,) in conn.execute("SELECT concept_id FROM concepts WHERE status = 'active'")}
+    profiles = restrict(load_profiles(index_dir), active)
+    fp = _fingerprint(conn, params, profiles)
     rows = conn.execute(
         "SELECT d.doc_id, t.text_sha256, s.text_sha256 FROM documents d JOIN doc_text t USING (doc_id) "
         "LEFT JOIN stage_state s ON s.doc_id = d.doc_id AND s.stage = ? "
@@ -306,11 +360,13 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
             sha_of[doc_id] = sha
             todo.append(doc_id)
     if not todo:
+        if not conn.execute("SELECT 1 FROM concept_stats LIMIT 1").fetchone():
+            update_concept_stats(conn)
         return result
-    profiles = load_profiles(index_dir)
     lexicon = load_lexicon(conn)
-    wiki = {c for (c,) in conn.execute("SELECT concept_id FROM concepts WHERE source = 'wikipedia'")}
-    broader = broader_map(conn)
+    wiki = {c for (c,) in conn.execute("SELECT concept_id FROM concepts WHERE source = 'wikipedia'")} & active
+    broader = {child: [p for p in parents if p in active]
+               for child, parents in broader_map(conn).items() if child in active}
     authors: dict[str, set[int]] = {}
     for doc_id, cid in conn.execute("SELECT DISTINCT k.doc_id, k.concept_id FROM doc_keywords k "
                                     "JOIN concepts c USING (concept_id) WHERE c.status = 'active'"):
@@ -327,11 +383,11 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
                              "VALUES (?,?,?,?,?)",
                              [(s.chunk_id, cid, lex, round(vec, 4), round(score, 4))
                               for s, ct in zip(sigs, chunk_tags) for cid, lex, vec, score in ct])
-            rows = [(doc_id, t.concept_id, round(t.score, 4), round(t.coverage, 4), t.n_chunks, t.first_chunk,
+            rows = [(doc_id, t.concept_id, round(t.score, 4), _round(t.coverage), t.n_chunks, t.first_chunk,
                      "inferred") for t in tags]
             for cid in sorted(authors.get(doc_id, ())):
                 t = by_cid.get(cid)
-                rows.append((doc_id, cid, 1.0, round(t.coverage, 4) if t else None, t.n_chunks if t else None,
+                rows.append((doc_id, cid, 1.0, _round(t.coverage) if t else None, t.n_chunks if t else None,
                              t.first_chunk if t else None, "author"))
             conn.executemany("INSERT INTO doc_concepts(doc_id, concept_id, score, coverage, n_chunks, first_chunk, "
                              "origin) VALUES (?,?,?,?,?,?,?)", rows)
@@ -343,4 +399,18 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
         result.doc_tags += len(rows)
         if progress and (i % 50 == 0 or i == len(todo)):
             progress(i, len(todo))
+    update_concept_stats(conn)
     return result
+
+
+def update_concept_stats(conn: sqlite3.Connection) -> None:
+    """The ranking prior over the whole library (rollup.concept_weights)."""
+    tops: dict[str, list[int]] = {}
+    for doc_id, cid in conn.execute("SELECT doc_id, concept_id FROM doc_concepts WHERE origin = 'inferred' "
+                                    "ORDER BY doc_id, score DESC, concept_id"):
+        tops.setdefault(doc_id, []).append(cid)
+    weights = concept_weights(tops.values())
+    with conn:
+        conn.execute("DELETE FROM concept_stats")
+        conn.executemany("INSERT INTO concept_stats VALUES (?,?,?)",
+                         [(c, df, round(w, 4)) for c, (df, w) in sorted(weights.items())])

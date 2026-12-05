@@ -96,7 +96,8 @@ _SELF_RE = re.compile(r"\b(?:we|our|us|this\s+(?:paper|study|work|article|review
 _FIGURE_RE = re.compile(r"\b(?:Fig|Figs|Figure|Table|Eq|Eqs|Equation|Section|Chapter|Ref|Refs|Reference|References)"
                         r"\.?\s*\(?\d", re.I)
 # Equations: math italics, or what broken PDF fonts map them to (Hangul syllables: "푢(푡)").
-_MATH_CHAR_RE = re.compile("[가-힣∀-⋿" + chr(0x1D400) + "-" + chr(0x1D7FF) + "]")
+# Not the operators block: "−5 °C", "≤ 0.2" are ordinary prose in this corpus.
+_MATH_CHAR_RE = re.compile("[가-힣" + chr(0x1D400) + "-" + chr(0x1D7FF) + "]")
 # Numeric [3,4-6] or author-year "(Xing et al., 2010b; Gao, 2015)" / "(2020)". No
 # nested repetition: "(?:Author year;)+" backtracked exponentially on book pages
 # with long citation lists (seconds per page, a stuck scan).

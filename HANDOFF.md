@@ -55,6 +55,12 @@ V4 reads from V2 and V3 but never writes to them. Open their databases with `sql
   - the duplicate check collapses a file that is in both corpora.
 - [x] Counts (2026-12-04, all text extracted from the PDFs page by page except 44 V2-fallback books): **9,401 books, 9,156 articles, 18,557 documents**; overlap between the corpora 0; **1,271,321 chunks** (1,252,134 with page spans) over 3,288,761 pages; empty-text documents 0. Library duplicates (`studyapp sweep`): 187 items held more than once, 191 extra copies.
 
+## Code reviews
+
+Findings and their resolutions are logged in [docs/code-reviews.md](docs/code-reviews.md). As of 2026-12-04, 12 findings from two reviews of M2/M3 are all fixed. The two lessons that apply to future stages:
+- A stage must fingerprint every input it reads, not only its nearest parent's fingerprint.
+- Files outside the DB that hold concept ids (`concept_profiles.npz`) are checked against `concepts` when loaded.
+
 ## Open questions (not yet decided)
 
 - Whether to read `articles/note/*.md` (hand-written notes cite PDFs by filename) as extra signal or as a link target in the Obsidian export.

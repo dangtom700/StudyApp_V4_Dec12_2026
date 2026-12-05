@@ -24,7 +24,7 @@ import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from studyapp.index.rollup import broader_map
+from studyapp.index.rollup import IDF_POWER, broader_map, concept_weights, ranked
 from studyapp.index.tagger import ChunkSignals, Params, doc_tags, load_lexicon, scan
 from studyapp.use.query import load_index
 from studyapp.vocab.profiles import add_rows, build_profiles, load_profiles
@@ -72,14 +72,17 @@ def holdout_signals(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *,
     return HoldOut({d: gold[d] for d in sigs}, sigs, wiki, broader_map(conn))
 
 
-def evaluate(h: HoldOut, params: Params) -> Score:
+def evaluate(h: HoldOut, params: Params, idf_power: float = IDF_POWER) -> Score:
+    """The concept prior's document frequencies come from the hidden articles
+    themselves, as they come from the whole library in production (no labels used)."""
+    tags_of = {d: doc_tags(sigs, params, h.wiki, h.broader)[1] for d, sigs in h.signals.items()}
+    weights = concept_weights(([t.concept_id for t in tags] for tags in tags_of.values()), idf_power)
     p5 = r10 = ceiling = 0.0
-    for doc_id, sigs in h.signals.items():
-        _, tags = doc_tags(sigs, params, h.wiki, h.broader)
-        ranked = [t.concept_id for t in tags]
+    for doc_id, tags in tags_of.items():
+        ranked_ids = [t.concept_id for t in ranked(tags, weights)]
         g = h.gold[doc_id]
-        p5 += len(set(ranked[:5]) & g) / 5
-        r10 += len(set(ranked[:10]) & g) / len(g)
+        p5 += len(set(ranked_ids[:5]) & g) / 5
+        r10 += len(set(ranked_ids[:10]) & g) / len(g)
         ceiling += min(5, len(g)) / 5
     n = max(len(h.signals), 1)
     return Score(params, len(h.signals), p5 / n, r10 / n, ceiling / n)
@@ -116,8 +119,9 @@ def book_check(conn: sqlite3.Connection, tsv: Path, fuel_concepts: set[int], top
         if doc_id not in tagged:
             continue
         ranked = {c for (c,) in conn.execute(
-            "SELECT concept_id FROM doc_concepts WHERE doc_id = ? AND origin = 'inferred' "
-            "ORDER BY score DESC LIMIT ?", (doc_id, top))}
+            "SELECT t.concept_id FROM doc_concepts t LEFT JOIN concept_stats s USING (concept_id) "
+            "WHERE t.doc_id = ? AND t.origin = 'inferred' "
+            "ORDER BY t.score * coalesce(s.weight, 1) DESC LIMIT ?", (doc_id, top))}
         has = bool(ranked & fuel_concepts)
         if "fuel-cell" in row["category"]:
             r.fuel_books += 1

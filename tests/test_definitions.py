@@ -31,6 +31,8 @@ LABELS = LabelIndex({"model predictive control": 1, "mpc": 1, "supercapacitor": 
     ("The membrane is a square measuring 100 mm by 100 mm on each of its sides.", (4, "copula", 0.6, False)),
     ("Hybrid control is a promising approach for the energy management of fuel cell vehicles.",
      (5, "copula", 0.5, False)),
+    ("Supercapacitors are devices that store charge between −5 °C and 60 °C, never ≤ −30 °C or − below.",
+     (2, "copula", 1.0, False)),                                     # minus signs are prose, not an equation
 ])
 def test_definition_shapes(sentence, expected):
     assert candidate(sentence, LABELS) == expected

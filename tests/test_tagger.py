@@ -12,10 +12,12 @@ from studyapp.vocab.build import build_vocab, find_concept
 
 def test_lexicon_longest_match_plurals_and_acronym_case():
     lex = Lexicon([("fuel cell", 1, "pref"), ("proton exchange membrane fuel cell", 2, "pref"),
-                   ("pemfc", 2, "acronym"), ("soc", 3, "acronym"), ("state of charge", 3, "pref")])
+                   ("pemfc", 2, "acronym"), ("soc", 3, "acronym"), ("state of charge", 3, "pref"),
+                   ("h2", 4, "acronym")])
     text = ("Proton exchange membrane fuel cells (PEMFCs) differ from other fuel cells. "
-            "The SOC and the state of charge; a soc-like word, and pemfc written in lowercase.")
-    assert lex.count(text) == {2: 2, 1: 1, 3: 2}
+            "The SOC and the state of charge; a soc-like word, and pemfc written in lowercase. "
+            "H2 is fed to the anode; h2 in lowercase is not the acronym.")
+    assert lex.count(text) == {2: 2, 1: 1, 3: 2, 4: 1}                     # one capital letter is enough (H2)
 
 
 def test_top_mean_depends_on_the_distribution_only():
@@ -40,7 +42,9 @@ def test_rollup_where_it_starts_and_broader_inheritance():
     tags = {t.concept_id: t for t in rollup(chunks, [(0, 1), (1, 3), (2, 5)], {2: [1], 1: [9]}, gamma=0.5)}
     assert (tags[2].first_chunk, tags[2].first_page, tags[2].n_chunks) == (1, 3, 2)
     assert tags[1].score == pytest.approx(0.5 * tags[2].score) and tags[1].inherited_from == 2
+    assert tags[1].coverage == pytest.approx(1 / 3)                        # its own chunk, not the child's
     assert tags[9].score == pytest.approx(0.25 * tags[2].score)            # two levels up
+    assert (tags[9].coverage, tags[9].n_chunks, tags[9].first_page) == (None, 0, 5)   # inherited only, starts where concept 1 does
 
 
 def test_score_chunk_thresholds_and_wikipedia_fallback():
@@ -96,7 +100,38 @@ def tagged_library(v4, source_paths, tmp_path):
     build_index(v4, index_dir)
     build_vocab(v4)
     save_profiles(build_profiles(v4, load_index(index_dir)), index_dir)
+    _mark_profiles_current(v4)
     return v4, source_paths.db, index_dir
+
+
+def _mark_profiles_current(conn):
+    """What `studyapp define` records once the profiles are saved."""
+    from studyapp import db
+    db.set_fingerprint(conn, "definitions",
+                       f"v0/{db.get_fingerprint(conn, 'vocab')}/{db.get_fingerprint(conn, 'vectors')}/offline")
+    conn.commit()
+
+
+def test_stale_profiles_are_refused(tagged_library):
+    from studyapp import db
+    from studyapp.index.tagger import StaleProfiles
+    conn, db_path, index_dir = tagged_library
+    db.set_fingerprint(conn, "vocab", "rebuilt-since")                    # `studyapp vocab` ran after `define`
+    conn.commit()
+    with pytest.raises(StaleProfiles):
+        tag_library(conn, db_path, index_dir, jobs=1)
+
+
+def test_rejected_concepts_are_neither_tagged_nor_shown(tagged_library):
+    conn, db_path, index_dir = tagged_library
+    tag_library(conn, db_path, index_dir, jobs=1)
+    mpc = find_concept(conn, "model predictive control")
+    assert mpc in {t.concept_id for t in tags_of(conn, "b" * 64)}
+    conn.execute("UPDATE concepts SET status = 'rejected' WHERE concept_id = ?", (mpc,))
+    conn.commit()
+    assert mpc not in {t.concept_id for t in tags_of(conn, "b" * 64)}     # hidden at once, before any retag
+    tag_library(conn, db_path, index_dir, jobs=1, force=True)
+    assert not conn.execute("SELECT count(*) FROM chunk_concepts WHERE concept_id = ?", (mpc,)).fetchone()[0]
 
 
 def test_tag_library_end_to_end(tagged_library):
@@ -117,3 +152,39 @@ def test_tag_library_end_to_end(tagged_library):
     book = {t.concept_id: t for t in tags_of(conn, "b" * 64)}
     assert mpc not in book and book[pem].verdict == "accept"
     assert all(p.concept_id != mpc or p.doc_id != "b" * 64 for p in review_queue(conn, band=(0, 99)))
+
+
+def test_one_word_labels_give_no_hits_but_acronyms_do():
+    lex = Lexicon([("control", 1, "pref"), ("model predictive control", 2, "pref"), ("mpc", 2, "acronym")])
+    assert lex.count("Control of the plant: model predictive control (MPC) and more control.") == {2: 2}
+
+
+def test_concept_prior_ranks_common_concepts_down():
+    from studyapp.index.rollup import DocTag, concept_weights, ranked
+    weights = concept_weights([[1, 2], [1, 3], [1, 4], [1, 5]])          # concept 1 in every document
+    assert weights[1][0] == 4 and weights[2][0] == 1 and weights[1][1] < weights[2][1]
+    tags = [DocTag(1, 1.0, 0.5, 2, 0, 1), DocTag(2, 0.9, 0.5, 2, 0, 1)]
+    assert [t.concept_id for t in ranked(tags, weights)] == [2, 1]
+
+
+def test_signal_pruning_keeps_label_hits_then_closest_profiles():
+    import numpy as np
+    from studyapp.index import tagger
+
+    class FixedVectorizer:                                  # cosines given directly
+        concept_ids = list(range(100, 160))
+        column = {c: j for j, c in enumerate(concept_ids)}
+        def cosines(self, texts):
+            row = np.linspace(0.5, 0.01, len(self.concept_ids))
+            row[10] = row[11] = 0.6                         # the two closest
+            row[5] = row[1]                                 # ties with 101 for the last place
+            return np.array([row])
+    lex = Lexicon([("pem fuel cell", 159, "pref")])         # the lowest cosine, but a label hit
+    old_max = tagger.MAX_SIGNALS
+    try:
+        tagger.MAX_SIGNALS = 5
+        sig = tagger.signals(lex, FixedVectorizer(), ["a PEM fuel cell"], [(1, 0, 1)])[0]
+    finally:
+        tagger.MAX_SIGNALS = old_max
+    assert sig.signals[159][0] == 1                          # label hit kept
+    assert sorted(sig.signals) == [100, 101, 110, 111, 159]  # then the 4 closest; the tie goes to the lower id

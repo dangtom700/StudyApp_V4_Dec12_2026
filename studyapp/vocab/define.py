@@ -33,7 +33,7 @@ from studyapp.vocab.profiles import add_rows, build_profiles, save_profiles
 from studyapp.vocab.wikipedia import Client, lead_definitions, load_topics, match_topics
 
 STAGE = "definitions"
-DEFINITIONS_VERSION = 2
+DEFINITIONS_VERSION = 3
 WEAK_MINED = 0.2            # best mined score below this: a relevant Wikipedia lead becomes primary instead
 
 
@@ -57,6 +57,12 @@ class DefineResult:
 def _fingerprint(conn: sqlite3.Connection, wiki: bool) -> str:
     return (f"v{DEFINITIONS_VERSION}/{db.get_fingerprint(conn, 'vocab')}/{db.get_fingerprint(conn, 'vectors')}"
             f"/{'wiki' if wiki else 'offline'}")
+
+
+def profiles_current(conn: sqlite3.Connection) -> bool:
+    """Were the saved profiles built from the current vocabulary and index?"""
+    done = db.get_fingerprint(conn, STAGE) or ""
+    return f"/{db.get_fingerprint(conn, 'vocab')}/{db.get_fingerprint(conn, 'vectors')}/" in done
 
 
 def _spellings(conn: sqlite3.Connection) -> dict[int, str]:
@@ -172,12 +178,15 @@ def build_definitions(conn: sqlite3.Connection, db_path: Path, index_dir: Path, 
         conn.executemany("UPDATE concept_definitions SET is_primary = 1 WHERE rowid = ?",
                          [(v[1],) for v in choice.values()])
         result.primary = Counter(v[2] for cid, v in choice.items() if cid in active)
-        db.set_fingerprint(conn, STAGE, fingerprint)
 
-    # Profiles of the Wikipedia concepts, next to the article ones.
+    # Profiles of the Wikipedia concepts, next to the article ones. Saved
+    # before the fingerprint is recorded: an interrupted run must not be
+    # remembered as done with stale profiles on disk (the tagger reads them).
     n = len(index.stems)
     profiles = add_rows(profiles, {wiki_ids[t.title]: _row(t.vec, n) for t in leftovers if t.vec})
     save_profiles(profiles, index_dir)
+    with conn:
+        db.set_fingerprint(conn, STAGE, fingerprint)
 
     result.mined_concepts = sum(1 for cid in mined if cid in active)
     result.mined = sum(len(v) for v in mined.values())

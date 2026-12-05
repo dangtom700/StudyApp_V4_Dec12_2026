@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 class DocTag:
     concept_id: int
     score: float
-    coverage: float          # share of the document's chunks tagged with it
+    coverage: float | None   # share of the document's chunks tagged with it; None: inherited only
     n_chunks: int
     first_chunk: int | None  # seq of the first tagged chunk: where it starts
     first_page: int | None
@@ -75,7 +75,8 @@ def rollup(per_chunk: list[list[tuple[int, float]]], positions: list[tuple[int, 
                     inherited = gamma * t.score
                     own = out.get(parent)
                     if own is None:
-                        out[parent] = replace(t, concept_id=parent, score=inherited, inherited_from=child)
+                        out[parent] = replace(t, concept_id=parent, score=inherited, coverage=None, n_chunks=0,
+                                              inherited_from=child)   # no chunk of its own
                         changed = True
                     elif inherited > own.score + 1e-12:
                         out[parent] = replace(own, score=inherited, inherited_from=child)
@@ -83,6 +84,32 @@ def rollup(per_chunk: list[list[tuple[int, float]]], positions: list[tuple[int, 
             if not changed:
                 break
     return sorted(out.values(), key=lambda t: (-t.score, t.concept_id))
+
+
+# --- ranking prior ---------------------------------------------------------------
+# A concept in the top 10 of half the library says little about any one document
+# ("control", "optimization"): documents rank their tags by score x weight, with
+# weight = ln(1 + N / (df + 1)) ** IDF_POWER, df = documents having it in their top
+# DF_TOP. Measured on the article hold-out: P@5 0.240 -> 0.250, R@10 0.660 -> 0.678.
+# Stored scores stay raw (explainable from their two signals); only the order uses it.
+IDF_POWER = 0.5
+DF_TOP = 10
+
+
+def concept_weights(top_lists, power: float = IDF_POWER) -> dict[int, tuple[int, float]]:
+    """{concept: (df, weight)} from each document's ranked concept ids."""
+    df: dict[int, int] = {}
+    n = 0
+    for ids in top_lists:
+        n += 1
+        for cid in set(ids[:DF_TOP]):
+            df[cid] = df.get(cid, 0) + 1
+    return {c: (d, math.log(1 + n / (d + 1)) ** power) for c, d in df.items()}
+
+
+def ranked(tags: list[DocTag], weights: dict[int, tuple[int, float]]) -> list[DocTag]:
+    """Tags in display order: score x the concept's weight (1 for an unseen concept)."""
+    return sorted(tags, key=lambda t: (-t.score * weights.get(t.concept_id, (0, 1.0))[1], t.concept_id))
 
 
 def broader_map(conn: sqlite3.Connection) -> dict[int, list[int]]:

@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -303,8 +303,18 @@ SCHEMA_V8 = """
 CREATE INDEX doc_concepts_concept ON doc_concepts(concept_id, score);
 """
 
+# v9: M3 -- the concept prior: how many documents have a concept in their top 10,
+# and the ranking weight that follows (index/rollup.py concept_weights).
+SCHEMA_V9 = """
+CREATE TABLE concept_stats (
+    concept_id INTEGER PRIMARY KEY REFERENCES concepts(concept_id) ON DELETE CASCADE,
+    n_docs     INTEGER NOT NULL,
+    weight     REAL NOT NULL
+);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

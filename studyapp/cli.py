@@ -315,7 +315,7 @@ def _resolve_doc(conn, ref: str) -> str:
 
 
 def cmd_tag(args) -> int:
-    from studyapp.index.tagger import tag_library
+    from studyapp.index.tagger import StaleProfiles, tag_library
 
     paths = load_paths()
     directory = index_dir(paths.db)
@@ -324,7 +324,10 @@ def cmd_tag(args) -> int:
     conn = db.connect(paths.db)
     try:
         print("tagging chunks with concepts...")
-        r = tag_library(conn, paths.db, directory, force=args.force, jobs=args.jobs, progress=_progress)
+        try:
+            r = tag_library(conn, paths.db, directory, force=args.force, jobs=args.jobs, progress=_progress)
+        except StaleProfiles as e:
+            raise SystemExit(str(e))
     finally:
         conn.close()
     print(f"\n  tagged {r.tagged:,} documents ({r.unchanged:,} unchanged): "
@@ -375,7 +378,8 @@ def cmd_tags(args) -> int:
         print("\n(no tags -- run `studyapp tag`)")
     for t in tags[: args.top]:
         where = f"from p.{t.first_page}" if t.first_page else ""
-        cov = f"{100 * t.coverage:.0f}% of chunks" if t.coverage is not None else ""
+        cov = (f"{100 * t.coverage:.0f}% of chunks" if t.coverage is not None
+               else "via narrower" if t.origin == "inferred" else "")
         score = f"{t.score:.2f}" if t.score is not None else "  - "
         mark = {"accept": " [accepted]"}.get(t.verdict or "", "")
         print(f"  {score}  {t.origin:<8} {t.label[:50]:<50} {cov:>15}  {where}{mark}")

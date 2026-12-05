@@ -12,6 +12,7 @@ concept_ids.json. They are rebuilt when the index or the vocabulary changes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -112,6 +113,23 @@ def save_profiles(profiles: Profiles, directory: Path) -> None:
 def load_profiles(directory: Path) -> Profiles:
     ids = json.loads((directory / "concept_ids.json").read_text(encoding="utf-8"))
     return Profiles(sp.load_npz(directory / "concept_profiles.npz").tocsr(), ids, {c: i for i, c in enumerate(ids)})
+
+
+def restrict(profiles: Profiles, keep: set[int]) -> Profiles:
+    """Only the rows of concepts in `keep` (e.g. the currently active ones)."""
+    ids = [c for c in profiles.concept_ids if c in keep]
+    rows = [profiles.row[c] for c in ids]
+    matrix = profiles.matrix[rows] if rows else sp.csr_matrix((0, profiles.matrix.shape[1]))
+    return Profiles(matrix.tocsr(), ids, {c: i for i, c in enumerate(ids)})
+
+
+def digest(profiles: Profiles) -> str:
+    """Content hash of the profiles: changes exactly when a tagger input changes."""
+    m = profiles.matrix
+    h = hashlib.sha256(json.dumps(profiles.concept_ids).encode())
+    for part in (m.data, m.indices, m.indptr):
+        h.update(np.ascontiguousarray(part).tobytes())
+    return h.hexdigest()[:16]
 
 
 def add_rows(profiles: Profiles, new: dict) -> Profiles:

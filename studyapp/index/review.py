@@ -33,7 +33,9 @@ def tags_of(conn: sqlite3.Connection, doc_id: str) -> list[Tag]:
         "SELECT t.concept_id, c.pref_label, t.score, t.origin, t.coverage, t.first_chunk, ch.page_start "
         "FROM doc_concepts t JOIN concepts c USING (concept_id) "
         "LEFT JOIN chunks ch ON ch.doc_id = t.doc_id AND ch.seq = t.first_chunk "
-        "WHERE t.doc_id = ? ORDER BY t.origin = 'author' DESC, t.score DESC", (doc_id,)).fetchall()
+        "LEFT JOIN concept_stats s ON s.concept_id = t.concept_id "
+        "WHERE t.doc_id = ? AND c.status = 'active' "
+        "ORDER BY t.origin = 'author' DESC, t.score * coalesce(s.weight, 1) DESC", (doc_id,)).fetchall()
     out, seen = [], set()
     for cid, label, score, origin, coverage, first, page in rows:
         if verdict.get(cid) == "reject" or cid in seen:
@@ -42,7 +44,8 @@ def tags_of(conn: sqlite3.Connection, doc_id: str) -> list[Tag]:
         out.append(Tag(cid, label, score, origin, coverage, first, page, verdict.get(cid)))
     for cid, v in verdict.items():
         if v == "accept" and cid not in seen:
-            row = conn.execute("SELECT pref_label FROM concepts WHERE concept_id = ?", (cid,)).fetchone()
+            row = conn.execute("SELECT pref_label FROM concepts WHERE concept_id = ? AND status != 'rejected'",
+                               (cid,)).fetchone()
             if row:
                 out.append(Tag(cid, row[0], None, "owner", None, None, None, v))
     return out

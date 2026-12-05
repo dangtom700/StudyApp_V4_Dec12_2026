@@ -4,7 +4,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-04)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0 is complete; M1 (concept vocabulary) is built** (116 tests). It hasn't yet run end to end on the full corpus, because the book extraction is still running.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0, M1 and M2 are done on the full library; M3 (chunk tagging) is built and evaluated** (157 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
 
 | Stage | Module | State |
 |---|---|---|
@@ -21,14 +21,17 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | enrich: citations | `corpus/citations.py` | **Done** on all 18,557 documents (books too): 942,994 cited DOIs from 12,423 documents; **1,244 in-library links**; **3,487 missing papers cited by ≥5** of yours (top: LeCun *Deep learning* 72, LSTM 62, Random Forests 58) |
 | passages | `use/passages.py` | Built and tested. Best page + snippet per hit, ~20 ms per document; skips reference lists and the title block |
 | M1 vocabulary | `vocab/` (normalize, acronyms, cluster, hierarchy, build) | **Done** (`studyapp vocab`, same as the trial): 45,266 keyword uses → 27,300 concepts, **2,248 active**; all PEMFC variants in one concept (460 articles), `fuel cell` separate (broader); no labels ≤2 chars; no false merges among 29 multi-head clusters |
-| M2–M5 (profiles/definitions, tagging, search, …) | | Not started |
+| M2 profiles + definitions | `vocab/` (profiles, definitions, wikipedia, define) | **Done** (`studyapp define`, ~25 min): **72.2% of active concepts have a mined definition** (1,622/2,248; target ≥70%), 77.2% with a Wikipedia lead as fallback. Primary definitions: 1,557 mined (mostly from books), 178 Wikipedia. Hand spot-check: ~21/30 good. wiki_topics: 64 merged into article concepts, 1,961 kept as Wikipedia concepts |
+| M3 tagging | `index/` (tagger, rollup, evaluate, review) | Built and tested. Article hold-out: **P@5 0.248** (ceiling 0.472: hidden articles have ~2 active-concept keywords; target 0.4), **R@10 0.655**. ~4 ms per chunk, ~21 min for the library |
+| M4–M5 (search, recommendations, Obsidian export, …) | | Not started |
 
-**To do as soon as `ingest books` finishes, in this order** (stages that write must not overlap; see Gotchas):
-1. ~~`studyapp ingest fallback`~~ done. ~~`preserve_legacy.py --include-failed`~~ not needed (no book failed). ~~`studyapp vectors`~~ done. ~~`studyapp titles`~~ done.
-4. `studyapp sweep`: reports library duplicates. Already known: two copies of *Syntax of Dutch*, and articles sharing a DOI.
-5. `studyapp enrich`: article metadata and citations.
-6. `studyapp query --explain`, `studyapp missing`, `studyapp cite <hash>`, to check results on the full corpus.
-7. Record the counts here and in HANDOFF.md's M0 checklist.
+**Next, in this order** (stages that write must not overlap; see Gotchas):
+1. `studyapp tag` on the whole library (running 2026-12-04), then `studyapp eval --books` (V2's hand-labelled fuel-cell books) and a look at `studyapp review`; calibrate `REVIEW_BAND` (`index/review.py`) from the real score distribution.
+2. `studyapp define` again: `DEFINITIONS_VERSION` 3 (the minus-sign fix) re-mines definitions. It no longer forces a retag (the tagger fingerprints the profiles themselves).
+3. M4: FTS5 search, concept pages, recommendations, Obsidian export.
+4. Known cost: after `studyapp add`, the index changes, so `tag` refuses until `define` has rebuilt the profiles. `define` rescans every page for definitions (~25 min) even when only profiles are needed. Worth splitting into `profiles` (seconds) and `define`, or caching definition candidates per document.
+
+Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.md).
 
 **Findings:**
 - **Articles sharing a DOI:** 6 among the first 200 share a DOI with a different PDF. V3 keyed the second copy by `sha256:` and lost its DOI; V4 keeps it on both. Same DOI with different bytes probably means the same paper downloaded twice.
@@ -40,15 +43,21 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 - **A correlated `NOT EXISTS … lower(doi)` was planned as a full index scan per row**: minutes at 918k citations. `missing` uses `NOT IN (SELECT lower(doi) …)` (5.7 s). Check `EXPLAIN QUERY PLAN` for `SCAN` inside correlated subqueries on big tables.
 - **Acronyms in clustering:** an acronym joins only its *dominant* expansion in the text (`soc` → state of charge 349, not solid oxide cell 11), and two expansions of one acronym merge only with the same initials **and** head word (proton exchange / polymer electrolyte membrane fuel cell). An expansion needs evidence in the text: "PEM fuel cell" joins PEMFC only because articles define `PEM`.
 - **Tokenizer speed:** on punctuation-free text, NLTK `word_tokenize` equals `str.split()` plus 6 Treebank splits (`cannot` → `can not`, …). V4's `tokenize` uses that and is ~45× faster, with identical output. It is checked against the frozen V3 output (`tests/golden/`) and against `tokenize_reference` on real text.
+- **Books supply most definitions:** 1,280 of the first run's 1,625 mined primary definitions came from books (textbooks define; papers mostly don't). On articles alone, coverage was 40%.
+- **Definition sentences need shape filters, not just patterns:** "X are W…" is mostly passives ("are fitted using…") unless W is a noun with a class clause ("…devices that…"); "The X is…" is usually the paper's own object. Evaluative openers ("a promising approach", "the most used") are scored down. A weak best sentence (score <0.2) yields to a relevant Wikipedia lead as the primary definition, without dropping it.
+- **Regex catastrophic backtracking on book pages:** a citation pattern with nested repetition (`(?:Author year;)+`) took >1 s per page on long author-year lists and hung the full scan. Patterns run over book text need no nested quantifiers; a test keeps dense citation pages under 0.5 s.
+- **Wikipedia titles:** normalized labels lose hyphens and capitals ("condition based maintenance" finds no page); the authors' commonest spelling is tried first. A redirect can change the subject ("sliding mode observer" → *Sliding mode control*): accepted only if every stem of the label is in the extract.
+- **Generic one-word concepts dominate naive tagging:** *control* was wrong in the top 5 of 407 hidden articles and right in 5. One-word, non-acronym labels give no label hits (they're tagged by profile only), and documents rank tags by score × a concept-IDF weight (`concept_stats`): P@5 0.200 → 0.248, R@10 0.591 → 0.655.
+- **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
 
-## V2 and V3 will be deleted (owner, 2026-12-04)
+## V2 and V3 were deleted (owner, 2026-12-04)
 
-V4 must run on its own. Status of everything it needed from them:
+V4 runs on its own. Everything it needed from them:
 - [x] Text extracted from the PDFs themselves, page by page (V2/V3 had lost page breaks).
 - [x] Copied into `legacy/` (git-ignored) by `scripts/preserve_legacy.py`: `wiki_topics/` (2,025 texts, for M2), the fuel-cell ground-truth TSV (M3), `article_hashes.json`, the V2/V3 compression, rename and batch-move logs, V3's last prompt, and the V2 text of the **45 books with no PDF**. `config.Paths` falls back to these copies once V2/V3 are gone.
 - [x] Name maps imported into the `file_names` table.
 - [x] Tokenizer parity frozen as golden output.
-- [x] Books finished with 0 failures; `ingest fallback` done. **V2 and V3 can now be deleted.**
+- [x] Books finished with 0 failures; `ingest fallback` done. V2 and V3 deleted; `config.Paths` resolves everything to `legacy/` (only `v3_db` is gone, used by the finished `ingest fallback`).
 
 ## Workflow for new downloads
 
@@ -69,7 +78,12 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   # most-cited papers you don
 studyapp sweep                              # library duplicates, report only
 studyapp titles [--dry-run]                 # title documents with no download name from the PDF itself
 studyapp vocab [--force]                    # M1: concepts from article keywords (after enrich)
-studyapp concept <label|acronym>            # a concept's labels, broader/narrower/related, articles
+studyapp define [--force] [--offline]       # M2: profiles, mined definitions, Wikipedia fallback (after vocab, ~25 min)
+studyapp concept <label|acronym>            # a concept's definitions, labels, broader/narrower/related, articles
+studyapp tag [--force]                      # M3: concept tags per chunk and per document (after define, ~21 min)
+studyapp eval [--grid] | --books            # M3: article hold-out P@5/R@10, or V2's fuel-cell book check
+studyapp tags <hash|prefix|DOI>             # a document's tags, where each starts
+studyapp review [accept|reject <hash> <concept>]   # doubtful tags; verdicts survive every rebuild
 studyapp stats
 ```
 
@@ -95,7 +109,9 @@ pytest                                # `sources` tests use the real data and sk
 - V2/V3 databases are opened read-only (`db.connect_readonly`); V4 never writes to them.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v6.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v9.
+- A stage fingerprints every input it reads (e.g. `tag`: vocab + vectors fingerprints + a digest of the profiles + its parameters), not only its parent's fingerprint. Files outside the DB that hold concept ids (`data/vectors/concept_profiles.npz`) are checked against `concepts` when loaded.
+- Owner data (`tag_review`, a concept's `rejected` status, `manual` definitions) is never rewritten by a rebuild, and is applied when reading, so it takes effect without a rebuild.
 - Concept ids are stable across `vocab` rebuilds (an id follows the old concept sharing most labels); an owner's `rejected` status is kept; only `source='article'` concepts are rebuilt. `tag_review` refers to ids, so never renumber concepts.
 - Per-document derived stages (`enrich`) record the `doc_text` hash they processed in `stage_state`; citations resolve to library documents at query time by `lower(doi)`, so nothing is re-parsed when a cited paper is added.
 - Bump `EXTRACT_VERSION` (`ingest/pdf.py`) or `INDEX_VERSION` (`corpus/vectors.py`) when extraction or weighting changes.
