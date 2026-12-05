@@ -1,0 +1,159 @@
+import dataclasses
+import hashlib
+
+import pymupdf
+import pytest
+from test_pdf import DOI, _make_pdf, _put, _words
+
+from studyapp.ingest.pdf import ingest_pdfs
+from studyapp.prep import compress as compress_mod
+from studyapp.prep.common import QUARANTINE_DIR, record_name
+from studyapp.prep.dedupe import dedupe
+from studyapp.prep.hashing import hash_incoming
+
+TEXT_B = [_words("thermo", 700), _words("entropy", 700), _words("enthalpy", 700)]
+
+
+def _make_pdf_variant(pages, title):
+    """Same text, different bytes (as a re-encoded copy would be)."""
+    doc = pymupdf.open(stream=_make_pdf(pages), filetype="pdf")
+    doc.set_metadata({"title": title})
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+@pytest.fixture
+def library(v4, source_paths):
+    """Two ingested articles: A (with a DOI) and B."""
+    folder = source_paths.articles_dir
+    sha_a, path_a = _put(folder, _make_pdf([f"doi:{DOI} " + _words("alpha", 700)]))
+    sha_b, _ = _put(folder, _make_pdf(TEXT_B))
+    ingest_pdfs(v4, source_paths, [folder], "articles", jobs=1)
+    return {"a": sha_a, "b": sha_b, "path_a": path_a, "folder": folder}
+
+
+def _decisions(result):
+    return {d.name: (d.tier, d.keeper) for d in result.duplicates}
+
+
+def test_dedupe_tiers(v4, source_paths, library):
+    folder, a, b = library["folder"], library["a"], library["b"]
+    (folder / "exact copy.pdf").write_bytes(library["path_a"].read_bytes())
+    record_name(v4, b, "articles", "B as downloaded.pdf")
+    (folder / "B as downloaded.pdf").write_bytes(_make_pdf([_words("whatever", 400)]))
+    (folder / "same doi.pdf").write_bytes(_make_pdf([f"doi:{DOI} " + _words("preproof", 500)]))
+    (folder / "recompressed B.pdf").write_bytes(_make_pdf_variant(TEXT_B, "re-encoded"))
+    edited = [TEXT_B[0].replace("thermo5 ", "thermoX "), TEXT_B[1], TEXT_B[2]]
+    (folder / "near B.pdf").write_bytes(_make_pdf_variant(edited, "edited"))
+    (folder / "new paper.pdf").write_bytes(_make_pdf([_words("novel", 600)]))
+
+    r = dedupe(v4, folder, "articles")
+    assert _decisions(r) == {
+        "exact copy.pdf": ("sha256", a),
+        "B as downloaded.pdf": ("filename", b),
+        "same doi.pdf": ("doi", a),
+        "recompressed B.pdf": ("text-hash", b),
+        "near B.pdf": ("text-fuzzy", b),
+    }
+    assert [d.name for d in r.unique] == ["new paper.pdf"]
+    assert sorted(p.name for p in (folder / QUARANTINE_DIR).iterdir()) == sorted(_decisions(r))
+    assert (folder / "new paper.pdf").exists()
+    # The duplicate's download name now points at the copy kept.
+    assert v4.execute("SELECT count(*) FROM file_names WHERE doc_id = ? AND name = 'same doi.pdf'", (a,)).fetchone()[0] == 1
+    assert v4.execute("SELECT count(*) FROM dedupe_log").fetchone()[0] == 5
+
+
+def test_dedupe_twins_and_dry_run(v4, source_paths, library):
+    folder = library["folder"]
+    data = _make_pdf([_words("brandnew", 500)])
+    (folder / "download (1).pdf").write_bytes(data)
+    (folder / "download.pdf").write_bytes(data)
+
+    dry = dedupe(v4, folder, "articles", dry_run=True)
+    assert [(d.tier, d.action) for d in dry.duplicates] == [("incoming-twin", "would-quarantine")]
+    assert (folder / "download (1).pdf").exists() and not (folder / QUARANTINE_DIR).exists()
+    assert v4.execute("SELECT count(*) FROM dedupe_log").fetchone()[0] == 0
+
+    r = dedupe(v4, folder, "articles")
+    assert [d.name for d in r.unique] == ["download (1).pdf"]      # same size: first by name stays
+    assert [d.name for d in r.duplicates] == ["download.pdf"]
+
+
+def test_hash_renames_records_names_and_rekeys_compression_log(v4, source_paths, library):
+    folder = library["folder"]
+    data = _make_pdf([_words("fresh", 300)])
+    sha = hashlib.sha256(data).hexdigest()
+    (folder / "Fresh Paper_2026.pdf").write_bytes(data)
+    v4.execute("INSERT INTO compression_log VALUES ('t', 'Fresh Paper_2026.pdf', 'compressed', 9, ?, 'ebook', 1)",
+               (len(data),))
+    (folder / "copy of A.pdf").write_bytes(library["path_a"].read_bytes())
+
+    r = hash_incoming(v4, source_paths, folder, "articles")
+    assert r.renamed == [("Fresh Paper_2026.pdf", sha)]
+    assert [name for name, _ in r.duplicates] == ["copy of A.pdf"]
+    assert (folder / f"{sha}.pdf").read_bytes() == data
+    assert (folder / QUARANTINE_DIR / "copy of A.pdf").exists()
+    assert v4.execute("SELECT name FROM file_names WHERE doc_id = ?", (sha,)).fetchone()[0] == "Fresh Paper_2026.pdf"
+    assert v4.execute("SELECT file FROM compression_log").fetchone()[0] == f"{sha}.pdf"
+    assert v4.execute("SELECT count(*) FROM rename_log").fetchone()[0] == 2
+
+    # The new name is then the title at ingest.
+    ingest_pdfs(v4, source_paths, [folder], "articles", jobs=1)
+    assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "Fresh Paper_2026"
+
+
+def test_legacy_compression_logs_import_once(v4, source_paths, tmp_path):
+    legacy = tmp_path / "legacy"
+    (legacy / "ledgers").mkdir(parents=True)
+    (legacy / "ledgers" / "v2_compression_log.csv").write_text(
+        "timestamp,file,status,in_bytes,out_bytes,pct_saved,preset,pages\n"
+        "2026-11-06T21:00:08,x.pdf,compressed,200,100,50,ebook,\n", encoding="utf-8")
+    paths = dataclasses.replace(source_paths, legacy_dir=legacy)
+    assert compress_mod.import_legacy_logs(v4, paths) == 1
+    assert compress_mod.import_legacy_logs(v4, paths) == 0
+
+
+def test_compress_selection_skips_logged_files(v4, source_paths, library):
+    folder = library["folder"]
+    (folder / "incoming.pdf").write_bytes(_make_pdf([_words("big", 50)]))
+    todo, skipped = compress_mod.select_files(v4, [folder], library=False, force=False)
+    assert [f.name for f in todo] == ["incoming.pdf"]                 # hash-named files untouched
+    todo, _ = compress_mod.select_files(v4, [folder], library=True, force=False)
+    assert len(todo) == 3
+    a = library["path_a"]
+    v4.execute("INSERT INTO compression_log VALUES ('t', ?, 'compressed', 1, ?, 'ebook', 1)", (a.name, a.stat().st_size))
+    todo, skipped = compress_mod.select_files(v4, [folder], library=True, force=False)
+    assert a not in todo and skipped == 1
+
+
+def test_compress_with_real_ghostscript(v4, source_paths, library):
+    try:
+        gs = compress_mod.find_ghostscript()
+    except RuntimeError:
+        pytest.skip("Ghostscript not installed")
+    folder = library["folder"]
+    pdf = folder / "to compress.pdf"
+    pdf.write_bytes(_make_pdf([_words("page", 200), _words("more", 200)]))
+    row = compress_mod.compress_one(pdf, gs, "ebook")
+    assert row["status"] in ("compressed", "kept-original")
+    with pymupdf.open(pdf) as doc:
+        assert doc.page_count == 2                                    # still a valid 2-page PDF
+    assert not list(folder.glob("*.gstmp"))
+    r = compress_mod.compress(v4, source_paths, [folder], jobs=1)      # logs it
+    r2 = compress_mod.compress(v4, source_paths, [folder], jobs=1)
+    assert r2.todo == [] and r2.skipped >= 1                          # never twice
+
+
+def test_sweep_reports_library_duplicates(v4, source_paths, library):
+    from studyapp.prep.dedupe import sweep
+
+    folder = library["folder"]
+    sha_copy, _ = _put(folder, _make_pdf_variant(TEXT_B, "second copy"))          # same text as B
+    sha_doi, _ = _put(folder, _make_pdf([f"doi:{DOI} " + _words("preproof", 500)]))  # same DOI as A
+    ingest_pdfs(v4, source_paths, [folder], "articles", jobs=1)
+    groups = {g.tier: g for g in sweep(v4)}
+    assert set(groups) == {"text-hash", "doi"}
+    assert sorted([groups["text-hash"].keeper, *groups["text-hash"].others]) == sorted([library["b"], sha_copy])
+    assert sorted([groups["doi"].keeper, *groups["doi"].others]) == sorted([library["a"], sha_doi])
+    assert v4.execute("SELECT count(*) FROM documents").fetchone()[0] == 4      # nothing removed

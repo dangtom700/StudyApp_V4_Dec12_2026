@@ -190,3 +190,14 @@ def test_small_batches_commit_as_they_go(v4, source_paths, tmp_path):
     r = _ingest_books(v4, source_paths, archive, batch=2, progress=lambda d, t: commits.append(d))
     assert r.extracted == 5
     assert commits == [2, 4, 5]
+
+
+def test_titles_refresh_when_names_or_cleanup_change(v4, source_paths, article):
+    sha, _ = article
+    _ingest(v4, source_paths)
+    assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] is None
+    v4.execute("INSERT INTO file_names VALUES (?, 'articles', 0, 'Late Name_26_11_22_12_19_06 (1).pdf')", (sha,))
+    v4.commit()
+    r = _ingest(v4, source_paths)                    # unchanged file: not re-extracted ...
+    assert r.extracted == 0
+    assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "Late Name"  # ... but retitled

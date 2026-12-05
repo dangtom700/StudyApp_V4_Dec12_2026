@@ -33,8 +33,10 @@ _CLOSERS = {")": "(", "]": "[", "}": "{", "⟩": "⟨"}
 # V3 keys a no-DOI article as "sha256:<hash>" (extract_text.py sha_file_id).
 V3_SHA_PREFIX = "sha256:"
 
-# V2 appends _YY_MM_DD_HH_MM_SS to names it has seen before.
-_V2_SUFFIX_RE = re.compile(r"_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}$")
+# V2 appends _YY_MM_DD_HH_MM_SS to names it has seen before; a browser adds
+# " (1)" to a repeated download, before or after that stamp.
+_V2_SUFFIX_RE = re.compile(r"(?:\s*\(\d+\))?_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}(?:\s*\(\d+\))?$")
+_COPY_SUFFIX_RE = re.compile(r"\s*\(\d+\)$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -81,7 +83,7 @@ def clean_title(original_name: str) -> str:
     """`Internal Swelling Reactions in Concrete_26_11_03_19_07_20.pdf`
     -> `Internal Swelling Reactions in Concrete`."""
     stem = Path(original_name).stem if original_name.lower().endswith(".pdf") else original_name
-    return _V2_SUFFIX_RE.sub("", stem).strip()
+    return _COPY_SUFFIX_RE.sub("", _V2_SUFFIX_RE.sub("", stem)).strip()
 
 
 def provisional_kind(doi: str | None, in_v2: bool, page_count: int | None) -> str:

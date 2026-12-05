@@ -34,6 +34,21 @@ def import_name_maps(conn: sqlite3.Connection, paths: Paths) -> int:
     return conn.total_changes - before
 
 
+def refresh_titles(conn: sqlite3.Connection) -> int:
+    """Re-derive every document's title from file_names (books prefer the book
+    map, articles the article map), so a new name or a better clean_title()
+    reaches documents that are not re-extracted. Returns titles changed."""
+    by_source = {"book": titles(conn, prefer="books"), "article": titles(conn, prefer="articles")}
+    changes = [
+        (new, doc_id)
+        for doc_id, kind, old in conn.execute("SELECT doc_id, kind, title FROM documents").fetchall()
+        if (new := by_source[kind].get(doc_id)) is not None and new != old
+    ]
+    conn.executemany("UPDATE documents SET title = ? WHERE doc_id = ?", changes)
+    conn.commit()
+    return len(changes)
+
+
 def titles(conn: sqlite3.Connection, prefer: str) -> dict[str, str]:
     """{doc_id: title}: the first name from the `prefer` map ('books' or
     'articles'), falling back to the other one."""

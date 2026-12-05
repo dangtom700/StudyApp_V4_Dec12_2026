@@ -1,0 +1,62 @@
+{
+ "contractions": {
+  "text": "We cannot stop; I'm gonna say you gotta try, wanna come? Lemme see, gimme that. Can't, won't, 'tis the season. CANNOT be done. Fuel-cell stacks (PEMFCs) at 80°C, naïve café résumé, x_y z9, aaa bbbb, et al. the THE The membranes membrane.",
+  "tokens": {
+   "café": 1,
+   "cant": 1,
+   "come": 1,
+   "fuelcel": 1,
+   "gim": 1,
+   "gon": 1,
+   "im": 1,
+   "lem": 1,
+   "membran": 2,
+   "na": 2,
+   "naïv": 1,
+   "pemfc": 1,
+   "résumé": 1,
+   "say": 1,
+   "season": 1,
+   "see": 1,
+   "stack": 1,
+   "stop": 1,
+   "ta": 1,
+   "ti": 1,
+   "tri": 1,
+   "wan": 1,
+   "wont": 1
+  }
+ },
+ "sample": {
+  "text": "Proton exchange membrane fuel cells (PEMFCs) are promising power sources; however, their durability cannot yet satisfy automotive targets, et al. noted. Hydrogen crossover and water management—especially flooding—degrade performance. Zzzz aaaargh 2024 results show a 15% improvement over the baseline controllers.",
+  "tokens": {
+   "automot": 1,
+   "baselin": 1,
+   "cell": 1,
+   "control": 1,
+   "crossov": 1,
+   "durabl": 1,
+   "exchang": 1,
+   "floodingdegrad": 1,
+   "fuel": 1,
+   "howev": 1,
+   "hydrogen": 1,
+   "improv": 1,
+   "managementespeci": 1,
+   "membran": 1,
+   "note": 1,
+   "pemfc": 1,
+   "perform": 1,
+   "power": 1,
+   "promis": 1,
+   "proton": 1,
+   "result": 1,
+   "satisfi": 1,
+   "show": 1,
+   "sourc": 1,
+   "target": 1,
+   "water": 1,
+   "yet": 1
+  }
+ }
+}

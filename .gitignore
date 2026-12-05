@@ -10,3 +10,6 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+
+# Copies of V2/V3 files (scripts/preserve_legacy.py): Wikipedia text, personal ledgers
+legacy/

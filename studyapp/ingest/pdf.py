@@ -11,8 +11,9 @@ pages it spans.
   a several-hundred-MB book into memory just to hash it isn't worth it).
 - Incremental: a file whose size, mtime and extractor version match what was
   recorded is skipped without being opened. --force re-extracts everything.
-- Batched: at most `batch` files are in flight, and every batch is committed,
-  so an interruption (or an external drive going away) loses one batch.
+- Batched: at most `batch` files are in flight; each document is committed
+  as soon as it is written, so an interruption loses nothing finished and the
+  write lock is never held while PDFs are being read.
 - A PDF that fails to open is reported and left alone: if it had a row (e.g.
   bootstrap fallback text), that row stays.
 - A document already extracted from the other corpus's folder (the same file
@@ -37,7 +38,7 @@ from typing import Iterator
 from studyapp.config import EMPTY_TEXT_MIN_WORDS, Paths
 from studyapp.corpus.chunk import chunk_text, page_span, page_starts
 from studyapp.ingest.identity import find_article_doi, is_sha256, provisional_kind
-from studyapp.ingest.names import import_name_maps, titles
+from studyapp.ingest.names import import_name_maps, refresh_titles, titles
 from studyapp.text import text_status
 
 EXTRACT_VERSION = 1   # bump when extraction or cleaning changes: forces re-extraction
@@ -67,7 +68,7 @@ class IngestResult:
     not_hash_named: list[str] = field(default_factory=list)
 
 
-def _clean_page(text: str) -> str:
+def clean_page(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     return text.replace("\x00", "").replace(PAGE_SEP, " ")
 
@@ -92,7 +93,7 @@ def extract_pdf(path: Path, verify_hash: bool = True) -> Extracted:
             if doc.needs_pass:
                 result.error = "password protected"
             else:
-                result.pages = [_clean_page(page.get_text()) for page in doc]
+                result.pages = [clean_page(page.get_text()) for page in doc]
     except Exception as exc:  # noqa: BLE001 -- any MuPDF/IO failure is a per-file result
         result.error = f"{type(exc).__name__}: {exc}"
     return result
@@ -196,6 +197,8 @@ def ingest_pdfs(
     logical_prefix = paths.rel(logical_dir) + "/"
     result = IngestResult()
     import_name_maps(conn, paths)
+    conn.commit()
+    refresh_titles(conn)
     title_of = titles(conn, prefer=corpus)
 
     files = _list_pdfs(folders, result)
@@ -240,11 +243,13 @@ def ingest_pdfs(
                 "source_path": logical_prefix + ex.path.name,
             }
             _write(conn, ex, meta, now)
-            result.extracted += 1
-        if i % batch == 0:
+            # Commit each document as soon as it is written: the write lock is
+            # held for the inserts only, never while the next PDFs are being
+            # extracted, so another stage can share the database meanwhile.
             conn.commit()
-            if progress:
-                progress(i, len(todo))
+            result.extracted += 1
+        if progress and i % batch == 0:
+            progress(i, len(todo))
     conn.commit()
     if progress:
         progress(len(todo), len(todo))

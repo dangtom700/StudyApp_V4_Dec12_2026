@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -174,8 +174,63 @@ CREATE TABLE build_state (
 );
 """
 
+# v2: per-document stem counts for the TF-IDF index (corpus/vectors.py).
+SCHEMA_V2 = """
+CREATE TABLE doc_terms (
+    doc_id      TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+    text_sha256 TEXT NOT NULL,     -- doc_text hash these counts were computed from
+    n_tokens    INTEGER NOT NULL,  -- tokens kept by tokenize(), before vocabulary pruning
+    terms       BLOB NOT NULL      -- zlib("stem\\tcount\\n"...)
+);
+"""
+
+# v3: the file-preparation stages (studyapp/prep/): dedupe, compress, hash.
+SCHEMA_V3 = """
+-- Content fingerprints for dedupe (V2 dedupe_pdf.py tiers 3-4), from doc_text.
+CREATE TABLE doc_fingerprints (
+    doc_id      TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+    text_sha256 TEXT NOT NULL,     -- doc_text hash this was computed from
+    canon_sha   TEXT,              -- sha256 of the canonical first 20k words; NULL = too little text
+    n_chars     INTEGER NOT NULL,  -- length of that canonical text (fuzzy-tier length band)
+    sketch      BLOB               -- bottom-k shingle sketch, filled on first use
+);
+CREATE INDEX doc_fingerprints_canon ON doc_fingerprints(canon_sha);
+
+-- Every Ghostscript run (V2 compression_log.csv / V3 article_compression_log.csv,
+-- imported). A file whose size still equals its last out_bytes is never
+-- compressed again: each pass re-downsamples images, and that loss is permanent.
+CREATE TABLE compression_log (
+    at        TEXT NOT NULL,
+    file      TEXT NOT NULL,       -- file name in its folder at the time
+    status    TEXT NOT NULL,       -- compressed | kept-original | gs-failed | verify-failed | ...
+    in_bytes  INTEGER NOT NULL,
+    out_bytes INTEGER NOT NULL,
+    preset    TEXT,
+    pages     INTEGER
+);
+CREATE INDEX compression_log_file ON compression_log(file);
+
+CREATE TABLE dedupe_log (
+    at        TEXT NOT NULL,
+    action    TEXT NOT NULL,       -- quarantined | deleted | would-quarantine | ...
+    incoming  TEXT NOT NULL,       -- the duplicate's file name
+    keeper    TEXT NOT NULL,       -- doc_id (or incoming name) of the copy kept
+    tier      TEXT NOT NULL,       -- sha256 | filename | doi | text-hash | text-fuzzy | incoming-twin
+    score     REAL NOT NULL
+);
+
+CREATE TABLE rename_log (
+    at       TEXT NOT NULL,
+    folder   TEXT NOT NULL,        -- relative to STUDYAPP_ROOT, or absolute off-root
+    old_name TEXT NOT NULL,
+    new_name TEXT NOT NULL,
+    sha256   TEXT NOT NULL,
+    reason   TEXT NOT NULL         -- rename | duplicate
+);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
@@ -183,7 +238,9 @@ def connect(db_path: Path | str) -> sqlite3.Connection:
     """Open (creating if needed) V4's database and bring its schema up to date."""
     if str(db_path) != ":memory:":
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    # Generous timeout: a long ingest and another stage may share the file (WAL
+    # allows one writer at a time; each commits in small batches).
+    conn = sqlite3.connect(db_path, timeout=120)
     conn.execute("PRAGMA foreign_keys = ON")
     if str(db_path) != ":memory:":
         conn.execute("PRAGMA journal_mode = WAL")

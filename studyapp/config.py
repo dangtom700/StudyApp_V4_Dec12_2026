@@ -41,15 +41,27 @@ class Paths:
     books_dir: Path
     articles_dir: Path
     book_archive_dir: Path | None = None   # external drive holding most book PDFs
+    legacy_dir: Path | None = None         # copies of V2/V3 files (scripts/preserve_legacy.py)
+
+    def _or_legacy(self, original: Path, legacy_name: str) -> Path:
+        """`original` while V2/V3 still exist, else the preserved copy."""
+        if original.exists() or self.legacy_dir is None:
+            return original
+        return self.legacy_dir / legacy_name
 
     # Derived source locations (HANDOFF.md "Source data").
     @property
     def v2_raw_text(self) -> Path:
-        return self.v2_dir / "data" / "raw_text"
+        return self._or_legacy(self.v2_dir / "data" / "raw_text", "v2_raw_text")
 
     @property
     def v2_wiki_topics(self) -> Path:
-        return self.v2_dir / "wiki_topics"
+        return self._or_legacy(self.v2_dir / "wiki_topics", "wiki_topics")
+
+    @property
+    def fuel_cell_books_tsv(self) -> Path:
+        return self._or_legacy(self.v2_dir / "prompts" / "fuel-cell-books-hash-to-title.tsv",
+                               "fuel-cell-books-hash-to-title.tsv")
 
     @property
     def v3_db(self) -> Path:
@@ -61,7 +73,7 @@ class Paths:
 
     @property
     def article_names(self) -> Path:
-        return self.v3_dir / "data" / "article_hashes.json"
+        return self._or_legacy(self.v3_dir / "data" / "article_hashes.json", "article_hashes.json")
 
     def rel(self, path: Path) -> str:
         """`path` relative to root, with forward slashes, for storing in the DB."""
@@ -85,4 +97,5 @@ def load_paths(env_file: Path | None = None) -> Paths:
         articles_dir=root / get("ARTICLES_DIR", "articles"),
         # Absolute (another drive): Move-Pdf.ps1 moves books from books/ to here.
         book_archive_dir=Path(get("BOOK_ARCHIVE_DIR", "D:/")),
+        legacy_dir=REPO_DIR / "legacy",
     )
