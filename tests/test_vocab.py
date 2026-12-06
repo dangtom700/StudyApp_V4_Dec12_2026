@@ -135,3 +135,38 @@ def test_build_vocab_writes_is_incremental_and_keeps_ids_and_rejections(v4):
     assert not build_vocab(v4).skipped
     assert find_concept(v4, "pem fuel cell") == pem and find_concept(v4, "mpc") == mpc
     assert v4.execute("SELECT status FROM concepts WHERE concept_id = ?", (mpc,)).fetchone()[0] == "rejected"
+
+
+def test_spellings_of_one_expansion_pool_their_votes():
+    """FMEA's real counts (2026-12-06): no spelling had half the votes, so FMEA
+    had no dominant expansion and its three keywords stayed three one-article
+    candidates. Pooled, they are one expansion and one active concept."""
+    table = _table([("fmea", "failure mode and effects analysis", 10), ("fmea", "failure mode and effect analysis", 8),
+                    ("fmea", "failure modes and effects analysis", 6), ("fmea", "failure mode effect analysis", 1),
+                    ("fmea", "fresh mea", 1),
+                    ("soc", "state of charge", 30), ("soc", "solid oxide cell", 6)])
+    kws = [("d1", "FMEA"), ("d2", "Failure mode and effect analysis"), ("d3", "Failure mode and effects analysis"),
+           ("d4", "State of charge"), ("d5", "Solid oxide cell"), ("d6", "SOC")]
+    v = build_vocabulary(kws, table)
+    fmea = v.concepts[v.concept_of_key["fmea"]]
+    assert fmea.support == 3 and fmea.pref == "failure mode and effect analysis"
+    assert {"failure mode and effects analysis", "failure modes and effects analysis"} <= set(fmea.labels)
+    assert "failure mode effect analysis" not in fmea.labels                  # a 1-vote spelling joins, unlabelled
+    assert "fresh mea" not in v.concept_of_key                                # the stray expansion stays out
+    # Rival expansions are still rivals: SOC joins state of charge, never solid oxide cell.
+    assert v.concept_of_key["soc"] == v.concept_of_key["state of charge"] != v.concept_of_key["solid oxide cell"]
+
+
+def test_merged_concepts_keep_the_established_id(v4):
+    """When concepts merge, the one with more articles keeps its id (it carries
+    the notes and verdicts), not the highest id, as it used to."""
+    from studyapp.vocab.build import _assign_ids
+    from studyapp.vocab.cluster import Concept, Vocabulary
+    v4.executemany("INSERT INTO concepts VALUES (?, ?, 'article', ?, ?)",
+                   [(961, "topsis", 5, "active"), (24774, "technique for order preference", 1, "candidate")])
+    v4.executemany("INSERT INTO concept_labels(concept_id, label, kind, freq) VALUES (?, ?, 'pref', 1)",
+                   [(961, "topsis"), (24774, "technique for order preference")])
+    merged = Concept("technique for order preference", {"topsis": 5, "technique for order preference": 1},
+                     {"topsis"}, {f"d{i}" for i in range(6)})
+    ids, reused = _assign_ids(v4, Vocabulary([merged], {}))
+    assert ids == [961] and reused == 1

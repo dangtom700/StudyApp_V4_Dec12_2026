@@ -24,7 +24,7 @@ from studyapp.vocab.cluster import MIN_SUPPORT, Vocabulary, build_vocabulary
 from studyapp.vocab.hierarchy import broader_pairs, related_pairs
 
 STAGE = "vocab"
-VOCAB_VERSION = 2         # bump when normalize/cluster/hierarchy rules change
+VOCAB_VERSION = 3         # bump when normalize/cluster/hierarchy rules change (3: acronym spellings pool their votes)
 ACRONYM_MIN_DOCS = 2       # pairs stored in acronym_pairs
 
 
@@ -53,18 +53,25 @@ def _fingerprint(conn: sqlite3.Connection) -> str:
 
 
 def _assign_ids(conn: sqlite3.Connection, vocab: Vocabulary) -> tuple[list[int], int]:
-    """An id per new concept: the old article concept sharing the most labels, else a fresh one."""
+    """An id per new concept: the old article concept sharing the most labels, else a fresh one.
+
+    Ties go to the old concept with more articles, then the older id: when
+    concepts merge, the established one keeps its id (and the notes and
+    verdicts that refer to it). The highest id used to win, which on
+    2026-12-06 would have given merged TOPSIS and CAV (active, ids 961 and
+    1502) the ids of one-article candidates."""
     old_of_label = dict(conn.execute(
         "SELECT l.label, l.concept_id FROM concept_labels l JOIN concepts c USING (concept_id) "
         "WHERE c.source = 'article'"))
+    old_support = dict(conn.execute("SELECT concept_id, support FROM concepts WHERE source = 'article'"))
     votes = []
     for i, c in enumerate(vocab.concepts):
         tally = Counter(old_of_label[k] for k in c.labels if k in old_of_label)
         for old, n in tally.items():
-            votes.append((n, c.support, -i, old, i))
+            votes.append((n, c.support, -i, old_support.get(old, 0), -old, old, i))
     ids: list[int | None] = [None] * len(vocab.concepts)
     taken: set[int] = set()
-    for _, _, _, old, i in sorted(votes, reverse=True):     # strongest overlaps claim first
+    for *_, old, i in sorted(votes, reverse=True):          # strongest overlaps claim first
         if ids[i] is None and old not in taken:
             ids[i] = old
             taken.add(old)
