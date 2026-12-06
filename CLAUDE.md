@@ -14,7 +14,7 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | titles | `ingest/titles.py` | **Done**: 331 books had no download name; 324 titled from PDF metadata, 7 from the first page (`derived_titles`). **Article full titles** (done 2026-12-05): ScienceDirect download names cut the title at ~50–60 chars; the PDF Title field completed **8,640 of 9,142**; 472 have no metadata title, 30 disagree with their name (DOI-only metadata, `[formula omitted]`, a RETRACTED prefix dropped) and keep it. Used only when it matches the cut name (`identity.completes`); `add articles` does it for new downloads |
 | vectors | `corpus/vectors.py` | **Done**: 19,022 documents × 1.01 M stems, 31.9 M nonzeros |
 | query | `use/query.py` | Built. A trial on 1,221 documents gave sensible rankings in 40–110 ms |
-| dedupe / sweep | `prep/dedupe.py` | Built and tested. `sweep` (library duplicates, report only) needs the fingerprints, after the books finish |
+| dedupe / sweep | `prep/dedupe.py` | Built and tested. Duplicates are **deleted** since 2026-12-06 (were moved to `_duplicates/`), name recorded first; a filename or fuzzy match is overruled when the two DOIs differ (the 2026-12-06 run: all 171 filename matches had the keeper's DOI). `sweep` (library duplicates, report only) needs the fingerprints, after the books finish |
 | compress | `prep/compress.py` | Built. Tested with the real Ghostscript 10.07. The V2/V3 ledgers are in `compression_log` (`import-legacy`). A hash-named file is never compressed twice (236 V2 books whose size changed after V2 logged them are skipped); an incoming name is skipped only at its logged size |
 | hash | `prep/hashing.py` | Built and tested |
 | enrich: metadata | `ingest/article_meta.py` | Built and tested. Read-only trial on 9,156 articles: journal 95%, year 99.9%, abstract 97%, keywords 97.5% (median 5; 29k distinct, 2.2k in ≥3 articles) |
@@ -76,7 +76,7 @@ Or stage by stage:
 
 ```
 studyapp add articles|books [--dry-run]     # dedupe → compress → hash → ingest → enrich → vectors
-studyapp dedupe articles|books [--dry-run] [--delete]   # vs. the whole library (DB): sha256 → filename → DOI → text hash → fuzzy
+studyapp dedupe articles|books [--dry-run]  # vs. the whole library (DB): sha256 → filename → DOI → text hash → fuzzy; duplicates are deleted
 studyapp compress articles|books [--dry-run] [--library] [--preset ebook]   # Ghostscript, verified, never twice
 studyapp hash articles|books                # rename to <sha256>.pdf (after compression), record names
 studyapp ingest articles|books              # page-by-page extraction

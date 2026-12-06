@@ -16,9 +16,14 @@ V2's structural tier (page count + page sizes, for scans with no text) is not
 ported: it was report-only by default, and a scan with no text layer is
 reported here as unscreened instead.
 
-Duplicates go to <folder>/_duplicates/ (or are deleted with delete=True); the
-duplicate's download name is recorded against the copy kept, and every
-decision is logged in dedupe_log. dry_run changes nothing.
+Duplicates are deleted (2026-12-06; before, they were moved to
+<folder>/_duplicates/). The duplicate's download name is recorded against the
+copy kept first, and every decision is logged in dedupe_log. dry_run changes
+nothing. Since a wrong match is now permanent, the two weakest tiers (filename,
+text-fuzzy) are overruled when both files carry a DOI and the DOIs differ: two
+papers whose download names were cut to the same ~60 characters, or two
+papers on one template. (All 171 filename-tier duplicates of the 2026-12-06
+run had the same DOI as their keeper.)
 """
 from __future__ import annotations
 
@@ -29,7 +34,7 @@ from pathlib import Path
 from studyapp.ingest.identity import find_article_doi
 from studyapp.ingest.pdf import PAGE_SEP, clean_page
 from studyapp.prep import fingerprint as fp
-from studyapp.prep.common import incoming_pdfs, now, quarantine, record_name, sha256_file
+from studyapp.prep.common import incoming_pdfs, now, record_name, sha256_file
 
 FUZZY_THRESHOLD = 0.95
 LENGTH_BAND = 0.02     # compression keeps the text layer; 2% is slack for re-subset fonts
@@ -89,12 +94,20 @@ def read_incoming(path: Path) -> Incoming:
                     find_article_doi(pages[0]) if pages else None, canon, fp.text_sha(canon))
 
 
+def _other_doi(conn: sqlite3.Connection, inc: Incoming, doc_id: str) -> bool:
+    """Do the incoming file and the library document carry different DOIs?"""
+    if not inc.doi:
+        return False
+    row = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    return bool(row and row[0]) and row[0].lower() != inc.doi.lower()
+
+
 def _match(conn: sqlite3.Connection, inc: Incoming, threshold: float) -> tuple[str, str, float] | None:
     one = lambda sql, *a: conn.execute(sql, a).fetchone()  # noqa: E731
     if one("SELECT 1 FROM documents WHERE doc_id = ?", inc.sha256):
         return inc.sha256, "sha256", 1.0
     row = one("SELECT doc_id FROM file_names WHERE name = ? AND doc_id IN (SELECT doc_id FROM documents)", inc.path.name)
-    if row:
+    if row and not _other_doi(conn, inc, row[0]):
         return row[0], "filename", 1.0
     if inc.doi:
         row = one("SELECT doc_id FROM documents WHERE doi = ? ORDER BY doc_id", inc.doi)
@@ -115,25 +128,20 @@ def _match(conn: sqlite3.Connection, inc: Incoming, threshold: float) -> tuple[s
                 score = fp.jaccard(mine, fp.library_sketch(conn, doc_id))
                 if score > best:
                     best, best_doc = score, doc_id
-            if best_doc and best >= threshold:
+            if best_doc and best >= threshold and not _other_doi(conn, inc, best_doc):
                 return best_doc, "text-fuzzy", round(best, 4)
     return None
 
 
-def _resolve(conn, inc: Incoming, folder: Path, keeper: str, tier: str, score: float,
-             corpus: str, dry_run: bool, delete: bool) -> Decision:
+def _resolve(conn, inc: Incoming, keeper: str, tier: str, score: float, corpus: str, dry_run: bool) -> Decision:
     if dry_run:
-        action = "would-" + ("delete" if delete else "quarantine")
+        action = "would-delete"
     else:
-        # Record the name first: once the file moves, its download name is all that's lost.
+        # Record the name first: once the file is gone, its download name is all that's lost.
         if tier != "incoming-twin":
             record_name(conn, keeper, corpus, inc.path.name)
-        if delete:
-            inc.path.unlink()
-            action = "deleted"
-        else:
-            quarantine(inc.path, folder)
-            action = "quarantined"
+        inc.path.unlink()
+        action = "deleted"
         conn.execute("INSERT INTO dedupe_log VALUES (?,?,?,?,?,?)",
                      (now(), action, inc.path.name, keeper, tier, score))
         conn.commit()
@@ -173,7 +181,7 @@ def sweep(conn: sqlite3.Connection) -> list[SweepGroup]:
 
 
 def dedupe(conn: sqlite3.Connection, folder: Path, corpus: str, *, dry_run: bool = False,
-           delete: bool = False, threshold: float = FUZZY_THRESHOLD, progress=None) -> DedupeResult:
+           threshold: float = FUZZY_THRESHOLD, progress=None) -> DedupeResult:
     result = DedupeResult()
     files = incoming_pdfs(folder)
     if not files:
@@ -185,7 +193,7 @@ def dedupe(conn: sqlite3.Connection, folder: Path, corpus: str, *, dry_run: bool
         inc = read_incoming(path)
         hit = _match(conn, inc, threshold)
         if hit:
-            result.decisions.append(_resolve(conn, inc, folder, *hit, corpus, dry_run, delete))
+            result.decisions.append(_resolve(conn, inc, *hit, corpus, dry_run))
         else:
             unmatched.append(inc)
         if progress:
@@ -204,6 +212,5 @@ def dedupe(conn: sqlite3.Connection, folder: Path, corpus: str, *, dry_run: bool
         if survivor.canon_sha is None:
             result.unscreened.append(survivor.path.name)
         for twin in members[1:]:
-            result.decisions.append(_resolve(conn, twin, folder, survivor.path.name, "incoming-twin", 1.0,
-                                             corpus, dry_run, delete))
+            result.decisions.append(_resolve(conn, twin, survivor.path.name, "incoming-twin", 1.0, corpus, dry_run))
     return result

@@ -7,7 +7,7 @@ from test_pdf import DOI, _make_pdf, _put, _words
 
 from studyapp.ingest.pdf import ingest_pdfs
 from studyapp.prep import compress as compress_mod
-from studyapp.prep.common import QUARANTINE_DIR, record_name
+from studyapp.prep.common import record_name
 from studyapp.prep.dedupe import dedupe
 from studyapp.prep.hashing import hash_incoming
 
@@ -47,6 +47,9 @@ def test_dedupe_tiers(v4, source_paths, library):
     edited = [TEXT_B[0].replace("thermo5 ", "thermoX "), TEXT_B[1], TEXT_B[2]]
     (folder / "near B.pdf").write_bytes(_make_pdf_variant(edited, "edited"))
     (folder / "new paper.pdf").write_bytes(_make_pdf([_words("novel", 600)]))
+    # A's download name cut short, but another paper (another DOI): not a duplicate.
+    record_name(v4, a, "articles", "A-cut-name_2026.pdf")
+    (folder / "A-cut-name_2026.pdf").write_bytes(_make_pdf(["doi:10.1016/j.other.2026.000001 " + _words("other", 500)]))
 
     r = dedupe(v4, folder, "articles")
     assert _decisions(r) == {
@@ -56,9 +59,11 @@ def test_dedupe_tiers(v4, source_paths, library):
         "recompressed B.pdf": ("text-hash", b),
         "near B.pdf": ("text-fuzzy", b),
     }
-    assert [d.name for d in r.unique] == ["new paper.pdf"]
-    assert sorted(p.name for p in (folder / QUARANTINE_DIR).iterdir()) == sorted(_decisions(r))
-    assert (folder / "new paper.pdf").exists()
+    assert [d.name for d in r.unique] == ["A-cut-name_2026.pdf", "new paper.pdf"]
+    assert {d.action for d in r.duplicates} == {"deleted"}
+    assert not any((folder / name).exists() for name in _decisions(r))      # deleted, not moved
+    assert not (folder / "_duplicates").exists()
+    assert (folder / "new paper.pdf").exists() and (folder / "A-cut-name_2026.pdf").exists()
     # The duplicate's download name now points at the copy kept.
     assert v4.execute("SELECT count(*) FROM file_names WHERE doc_id = ? AND name = 'same doi.pdf'", (a,)).fetchone()[0] == 1
     assert v4.execute("SELECT count(*) FROM dedupe_log").fetchone()[0] == 5
@@ -71,13 +76,14 @@ def test_dedupe_twins_and_dry_run(v4, source_paths, library):
     (folder / "download.pdf").write_bytes(data)
 
     dry = dedupe(v4, folder, "articles", dry_run=True)
-    assert [(d.tier, d.action) for d in dry.duplicates] == [("incoming-twin", "would-quarantine")]
-    assert (folder / "download (1).pdf").exists() and not (folder / QUARANTINE_DIR).exists()
+    assert [(d.tier, d.action) for d in dry.duplicates] == [("incoming-twin", "would-delete")]
+    assert (folder / "download (1).pdf").exists() and (folder / "download.pdf").exists()
     assert v4.execute("SELECT count(*) FROM dedupe_log").fetchone()[0] == 0
 
     r = dedupe(v4, folder, "articles")
     assert [d.name for d in r.unique] == ["download (1).pdf"]      # same size: first by name stays
     assert [d.name for d in r.duplicates] == ["download.pdf"]
+    assert (folder / "download (1).pdf").exists() and not (folder / "download.pdf").exists()
 
 
 def test_hash_renames_records_names_and_rekeys_compression_log(v4, source_paths, library):
@@ -93,7 +99,8 @@ def test_hash_renames_records_names_and_rekeys_compression_log(v4, source_paths,
     assert r.renamed == [("Fresh Paper_2026.pdf", sha)]
     assert [name for name, _ in r.duplicates] == ["copy of A.pdf"]
     assert (folder / f"{sha}.pdf").read_bytes() == data
-    assert (folder / QUARANTINE_DIR / "copy of A.pdf").exists()
+    assert not (folder / "copy of A.pdf").exists() and not (folder / "_duplicates").exists()
+    assert v4.execute("SELECT new_name FROM rename_log WHERE old_name = 'copy of A.pdf'").fetchone()[0] == "(deleted)"
     assert v4.execute("SELECT name FROM file_names WHERE doc_id = ?", (sha,)).fetchone()[0] == "Fresh Paper_2026.pdf"
     assert v4.execute("SELECT file FROM compression_log").fetchone()[0] == f"{sha}.pdf"
     assert v4.execute("SELECT count(*) FROM rename_log").fetchone()[0] == 2

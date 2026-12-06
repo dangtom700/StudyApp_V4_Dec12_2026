@@ -703,8 +703,7 @@ def _run_dedupe(conn, paths, args) -> None:
     n = update_fingerprints(conn, progress=lambda i, total: print(f"  fingerprints {i:,}/{total:,}", flush=True))
     if n:
         print(f"  fingerprinted {n:,} library document(s)")
-    r = dedupe(conn, folder, args.corpus, dry_run=args.dry_run, delete=getattr(args, "delete", False),
-               threshold=getattr(args, "threshold", 0.95))
+    r = dedupe(conn, folder, args.corpus, dry_run=args.dry_run, threshold=getattr(args, "threshold", 0.95))
     print(f"dedupe {folder}: {len(r.unique):,} new, {len(r.duplicates):,} duplicate(s)")
     for d in r.duplicates:
         print(f"  [{d.tier:<13}] {d.name[:60]:<60} = {d.keeper[:16]}...  {d.action}")
@@ -1016,10 +1015,9 @@ def main(argv: list[str] | None = None) -> int:
 
     corpus_help = "which library's new downloads: articles/ or books/"
 
-    p = sub.add_parser("dedupe", help="move incoming PDFs that are already in the library to _duplicates/")
+    p = sub.add_parser("dedupe", help="delete incoming PDFs that are already in the library (name recorded first)")
     p.add_argument("corpus", choices=["articles", "books"], help=corpus_help)
     p.add_argument("--dry-run", action="store_true", help="report only, change nothing")
-    p.add_argument("--delete", action="store_true", help="delete duplicates instead of moving them")
     p.add_argument("--threshold", type=float, default=0.95, help="Jaccard threshold for the fuzzy tier")
     p.set_defaults(func=cmd_dedupe)
 

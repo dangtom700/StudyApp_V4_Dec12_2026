@@ -7,8 +7,8 @@ rename_log (the record for undoing one), and the file's compression_log rows
 follow it to its new name.
 
 A file whose bytes are already in the library (same hash as a document, or an
-existing <sha256>.pdf in the folder) is moved to _duplicates/ instead; dedupe
-normally catches these first.
+existing <sha256>.pdf in the folder) is deleted instead (its name is recorded
+first; rename_log notes it as '(deleted)'); dedupe normally catches these first.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from studyapp.config import Paths
-from studyapp.prep.common import incoming_pdfs, now, quarantine, record_name, sha256_file
+from studyapp.prep.common import incoming_pdfs, now, record_name, sha256_file
 
 
 @dataclass
@@ -58,9 +58,9 @@ def hash_incoming(conn: sqlite3.Connection, paths: Paths, folder: Path, corpus: 
         record_name(conn, sha, corpus, f.name)
         try:
             if duplicate:
-                dest = quarantine(f, folder)
+                f.unlink()             # the same bytes are already stored
                 conn.execute("INSERT INTO rename_log VALUES (?,?,?,?,?,?)",
-                             (now(), label, f.name, f"_duplicates/{dest.name}", sha, "duplicate"))
+                             (now(), label, f.name, "(deleted)", sha, "duplicate"))
                 result.duplicates.append((f.name, sha))
             else:
                 os.rename(f, target)   # never overwrites: target checked above, and Windows refuses

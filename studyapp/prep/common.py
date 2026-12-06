@@ -2,14 +2,11 @@
 from __future__ import annotations
 
 import hashlib
-import shutil
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 
 from studyapp.ingest.identity import is_sha256
-
-QUARANTINE_DIR = "_duplicates"   # inside the folder: outside every *.pdf glob, never deleted
 
 
 def now() -> str:
@@ -31,19 +28,6 @@ def incoming_pdfs(folder: Path) -> list[Path]:
         return []
     return sorted(f for f in folder.iterdir()
                   if f.is_file() and f.suffix.lower() == ".pdf" and not is_hash_named(f))
-
-
-def quarantine(path: Path, folder: Path) -> Path:
-    """Move `path` into folder/_duplicates/, never overwriting what is there."""
-    dest_dir = folder / QUARANTINE_DIR
-    dest_dir.mkdir(exist_ok=True)
-    dest = dest_dir / path.name
-    n = 1
-    while dest.exists():
-        dest = dest_dir / f"{path.stem} ({n}){path.suffix}"
-        n += 1
-    shutil.move(str(path), str(dest))
-    return dest
 
 
 def record_name(conn: sqlite3.Connection, doc_id: str, source: str, name: str) -> None:
