@@ -86,6 +86,35 @@ def clean_title(original_name: str) -> str:
     return _COPY_SUFFIX_RE.sub("", _V2_SUFFIX_RE.sub("", stem)).strip()
 
 
+# ScienceDirect download names: the title with hyphens for spaces, cut at about
+# 50-60 characters, then the year and a cut journal name:
+# `Hybrid-control-of-a-parallel-platform-based-on-pneumatic-a_2013_Control-Engi`.
+DOWNLOAD_NAME_RE = re.compile(r"^(?P<title>[^\s_]+(?:_[^\s_]+)*?)_(?P<year>(?:19|20)\d{2})_(?P<journal>[^\s]*)$")
+_SQUASH_RE = re.compile(r"[^0-9a-z]")
+COMPLETES_MIN_RATIO = 0.9
+
+
+def download_title(name: str) -> str | None:
+    """The (possibly cut) title part of a ScienceDirect download name, or None."""
+    m = DOWNLOAD_NAME_RE.match(name.strip())
+    return m["title"] if m else None
+
+
+def completes(name: str, title: str) -> bool:
+    """Is `title` the full version of the title cut off in download name `name`?
+    Compared without case, spaces or punctuation (the name turns `Al2O3/LiAlO2:`
+    into `Al2O3-LiAlO2-`): the name's title part must match the start of `title`
+    (>= 90% similar, for dropped symbols such as Greek letters)."""
+    from difflib import SequenceMatcher
+    part = download_title(name)
+    if part is None:
+        return False
+    n, t = _SQUASH_RE.sub("", part.lower()), _SQUASH_RE.sub("", title.lower())
+    if len(n) < 8 or len(t) < len(n) - 2:
+        return False
+    return SequenceMatcher(None, n, t[:len(n)]).ratio() >= COMPLETES_MIN_RATIO
+
+
 def provisional_kind(doi: str | None, in_v2: bool, page_count: int | None) -> str:
     """kind before M1 can look for a Keywords block. Not decided by corpus
     alone (HANDOFF.md gotcha 2): a DOI means article; otherwise a V2 file is a

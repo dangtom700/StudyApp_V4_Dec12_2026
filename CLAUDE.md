@@ -2,16 +2,16 @@
 
 One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned from article keywords and used to tag book chunks. Design: [ARCHITECTURE.md](ARCHITECTURE.md). Source data, verified facts and gotchas: [HANDOFF.md](HANDOFF.md).
 
-## Status (2026-12-04)
+## Status (2026-12-05)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0, M1 and M2 are done on the full library; M3 (chunk tagging) is built and evaluated** (157 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M3 are done on the full library; M4 (search, recommendations, Obsidian export) is built and tested** (174 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
 
 | Stage | Module | State |
 |---|---|---|
 | ingest articles | `ingest/pdf.py` | **Done**: 9,158 extracted, 0 failed; 143,314 pages, 101,922 chunks, all with page spans |
 | ingest books | `ingest/pdf.py` | **Done** (2026-12-04): 9,355 extracted, 0 failed. Library: 18,557 documents, 3.29 M pages, 1.27 M chunks |
 | ingest fallback | `ingest/bootstrap.py` | **Done**: 44 inserted from V2 text (the 45th had PDF text). These 44 have no pages |
-| titles | `ingest/titles.py` | **Done**: 331 books had no download name; 324 titled from PDF metadata, 7 from the first page (`derived_titles`) |
+| titles | `ingest/titles.py` | **Done**: 331 books had no download name; 324 titled from PDF metadata, 7 from the first page (`derived_titles`). **Article full titles** (built 2026-12-05, to run): ScienceDirect download names cut the title at ~50–60 chars; the PDF Title field completes it (96% of a 300-article sample, all agreeing). Used only when it matches the cut name (`identity.completes`); `add articles` does it for new downloads |
 | vectors | `corpus/vectors.py` | **Done**: 18,557 documents × 1.0 M stems, 31.2 M nonzeros |
 | query | `use/query.py` | Built. A trial on 1,221 documents gave sensible rankings in 40–110 ms |
 | dedupe / sweep | `prep/dedupe.py` | Built and tested. `sweep` (library duplicates, report only) needs the fingerprints, after the books finish |
@@ -22,14 +22,16 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | passages | `use/passages.py` | Built and tested. Best page + snippet per hit, ~20 ms per document; skips reference lists and the title block |
 | M1 vocabulary | `vocab/` (normalize, acronyms, cluster, hierarchy, build) | **Done** (`studyapp vocab`, same as the trial): 45,266 keyword uses → 27,300 concepts, **2,248 active**; all PEMFC variants in one concept (460 articles), `fuel cell` separate (broader); no labels ≤2 chars; no false merges among 29 multi-head clusters |
 | M2 profiles + definitions | `vocab/` (profiles, definitions, wikipedia, define) | **Done** (`studyapp define`, ~25 min): **72.2% of active concepts have a mined definition** (1,622/2,248; target ≥70%), 77.2% with a Wikipedia lead as fallback. Primary definitions: 1,557 mined (mostly from books), 178 Wikipedia. Hand spot-check: ~21/30 good. wiki_topics: 64 merged into article concepts, 1,961 kept as Wikipedia concepts |
-| M3 tagging | `index/` (tagger, rollup, evaluate, review) | Built and tested. Article hold-out: **P@5 0.248** (ceiling 0.472: hidden articles have ~2 active-concept keywords; target 0.4), **R@10 0.655**. ~4 ms per chunk, ~21 min for the library |
-| M4–M5 (search, recommendations, Obsidian export, …) | | Not started |
+| M3 tagging | `index/` (tagger, rollup, evaluate, review) | **Done** (2026-12-05): all 18,557 documents; 6.0 M chunk tags, 535k inferred + 17.7k author document tags. Article hold-out: **P@5 0.248** (ceiling 0.472: hidden articles have ~2 active-concept keywords; target 0.4), **R@10 0.655**. Book check (`eval --books`, 23 fuel-cell concepts): fuel-cell books with V2 signal ≥2000 have one in their top 10 in **26/31** (top 30: 30/31); control books 9/705 false positives. `REVIEW_BANDS` calibrated. ~21 min for the library with `--jobs 10` |
+| M4 search | `corpus/fts.py`, `use/search.py` | Built and tested; **index not built yet** (`studyapp fts`: schema v10 adds contentless FTS5 over chunk text; expect tens of minutes and a few GB). BM25 per chunk, best page and sentence per document, concept facets, `--concept/--kind/--year` filters; a document matching only in its reference list ranks last |
+| M4 concept pages | `use/concepts.py` | `studyapp concept` lists top books and articles (with page, author keyword / via narrower), owner verdicts applied |
+| M4 recommendations | `use/recommend.py` | Built; tried on real data (read-only): text cosine + shared concepts (IDF-weighted) + citations, ratings from `user_meta`, MMR, read documents skipped, near-copies listed apart. ~0.8 s per seed |
+| M4 Obsidian export | `use/export_obsidian.py` | Built; trial export of the real library (read-only, scratch folder): 4,209 concept + 9,401 book + 9,156 article notes in ~7 min. Relative markdown links, aliases in frontmatter, owner text below the marker kept, unchanged files not rewritten |
+| M5 (lazy re-extraction, ISBN, …) | | Not started |
 
 **Next, in this order** (stages that write must not overlap; see Gotchas):
-1. `studyapp tag` on the whole library (running 2026-12-04), then `studyapp eval --books` (V2's hand-labelled fuel-cell books) and a look at `studyapp review`; calibrate `REVIEW_BAND` (`index/review.py`) from the real score distribution.
-2. `studyapp define` again: `DEFINITIONS_VERSION` 3 (the minus-sign fix) re-mines definitions. It no longer forces a retag (the tagger fingerprints the profiles themselves).
-3. M4: FTS5 search, concept pages, recommendations, Obsidian export.
-4. Known cost: after `studyapp add`, the index changes, so `tag` refuses until `define` has rebuilt the profiles. `define` rescans every page for definitions (~25 min) even when only profiles are needed. Worth splitting into `profiles` (seconds) and `define`, or caching definition candidates per document.
+1. `studyapp titles` (full article titles), then `studyapp fts` (first command on schema v10; builds the search index), then try `studyapp search`; `studyapp export` into `<STUDYAPP_ROOT>/notes` and open it in Obsidian (M4's "done when").
+2. Known cost: after `studyapp add`, the index changes, so `tag` refuses until `define` has rebuilt the profiles. `define` rescans every page for definitions (~25 min) even when only profiles are needed. Worth splitting into `profiles` (seconds) and `define`, or caching definition candidates per document.
 
 Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.md).
 
@@ -48,6 +50,8 @@ Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.m
 - **Regex catastrophic backtracking on book pages:** a citation pattern with nested repetition (`(?:Author year;)+`) took >1 s per page on long author-year lists and hung the full scan. Patterns run over book text need no nested quantifiers; a test keeps dense citation pages under 0.5 s.
 - **Wikipedia titles:** normalized labels lose hyphens and capitals ("condition based maintenance" finds no page); the authors' commonest spelling is tried first. A redirect can change the subject ("sliding mode observer" → *Sliding mode control*): accepted only if every stem of the label is in the extract.
 - **Generic one-word concepts dominate naive tagging:** *control* was wrong in the top 5 of 407 hidden articles and right in 5. One-word, non-acronym labels give no label hits (they're tagged by profile only), and documents rank tags by score × a concept-IDF weight (`concept_stats`): P@5 0.200 → 0.248, R@10 0.591 → 0.655.
+- **V2's fuel-cell book labels are keyword counts, not judgements:** its weak-signal "fuel-cell" books include petroleum, heavy-metal and power-engineering handbooks. `eval --books` reports recall per V2 `fc_signal` tier (≥2000: 84% in the top 10; <1000: 29%); only the strong tier is a real test.
+- **Books and articles score on different scales:** median inferred-tag score 0.60 for books vs 1.40 for articles (books' coverage fractions are smaller), so thresholds on raw scores need one value per kind (`REVIEW_BANDS`: each kind's p75–p90). Agreement with author keywords rises steadily with the score, with no knee to cut at.
 - **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
 
 ## V2 and V3 were deleted (owner, 2026-12-04)
@@ -61,7 +65,11 @@ V4 runs on its own. Everything it needed from them:
 
 ## Workflow for new downloads
 
-Drop new PDFs into `../articles/` or `../books/` under their download names. Anything not yet named `<sha256>.pdf` is "incoming". Then run:
+Drop new PDFs into `../articles/` or `../books/` under their download names. Anything not yet named `<sha256>.pdf` is "incoming".
+
+**Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → define → tag → fts → export → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
+
+Or stage by stage:
 
 ```
 studyapp add articles|books [--dry-run]     # dedupe → compress → hash → ingest → enrich → vectors
@@ -76,14 +84,19 @@ studyapp query [PROMPT.txt] [--top N] [--all] [--kind book|article] [--explain]
 studyapp cite <hash|prefix|DOI>             # what it cites / what cites it, within the library
 studyapp missing [--min 5] [--top 50] [--csv FILE]   # most-cited papers you don't have (offline labels)
 studyapp sweep                              # library duplicates, report only
-studyapp titles [--dry-run]                 # title documents with no download name from the PDF itself
+studyapp titles [--dry-run] [--force]       # titles from the PDF: full article titles (cut download names), documents with no name
 studyapp vocab [--force]                    # M1: concepts from article keywords (after enrich)
 studyapp define [--force] [--offline]       # M2: profiles, mined definitions, Wikipedia fallback (after vocab, ~25 min)
-studyapp concept <label|acronym>            # a concept's definitions, labels, broader/narrower/related, articles
+studyapp concept <label|acronym>            # a concept's definitions, labels, broader/narrower/related, top books and articles
 studyapp tag [--force]                      # M3: concept tags per chunk and per document (after define, ~21 min)
 studyapp eval [--grid] | --books            # M3: article hold-out P@5/R@10, or V2's fuel-cell book check
 studyapp tags <hash|prefix|DOI>             # a document's tags, where each starts
 studyapp review [accept|reject <hash> <concept>]   # doubtful tags; verdicts survive every rebuild
+studyapp fts [--force]                      # M4: full-text index over chunk text (incremental)
+studyapp search WORDS... [--concept C] [--kind K] [--year-from Y] [--year-to Y] [--top N]   # exact words/"phrases"/FTS5 syntax
+studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons
+studyapp meta <hash|prefix|DOI> [--status unread|reading|read] [--rating 1-5] [--note TEXT]   # owner data, never rebuilt
+studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   # Obsidian vault (default <STUDYAPP_ROOT>/notes)
 studyapp stats
 ```
 
@@ -109,7 +122,7 @@ pytest                                # `sources` tests use the real data and sk
 - V2/V3 databases are opened read-only (`db.connect_readonly`); V4 never writes to them.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v9.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v10.
 - A stage fingerprints every input it reads (e.g. `tag`: vocab + vectors fingerprints + a digest of the profiles + its parameters), not only its parent's fingerprint. Files outside the DB that hold concept ids (`data/vectors/concept_profiles.npz`) are checked against `concepts` when loaded.
 - Owner data (`tag_review`, a concept's `rejected` status, `manual` definitions) is never rewritten by a rebuild, and is applied when reading, so it takes effect without a rebuild.
 - Concept ids are stable across `vocab` rebuilds (an id follows the old concept sharing most labels); an owner's `rejected` status is kept; only `source='article'` concepts are rebuilt. `tag_review` refers to ids, so never renumber concepts.

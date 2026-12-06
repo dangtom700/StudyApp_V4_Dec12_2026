@@ -16,7 +16,7 @@ V4 reads from V2 and V3 but never writes to them. Open their databases with `sql
 | V3 database | `StudyApp_V3_Dec28_2024/data/studyapp.db` | 7.6 GB, 9,158 rows. `article_text.full_text` is one string per document, **page breaks lost** |
 | Article titles | `StudyApp_V3_Dec28_2024/data/article_hashes.json` | `{sha256: original filename}` |
 | Article PDFs | `articles/<sha256>.pdf` | 9,158 files. `articles/note/` holds hand-written Obsidian notes that V3 never reads |
-| Book ground truth | `StudyApp_V2_May18_2024/prompts/fuel-cell-books-hash-to-title.tsv` | 830 books with hand-assigned `category` plus `sha256`, for M3 evaluation |
+| Book ground truth | `StudyApp_V2_May18_2024/prompts/fuel-cell-books-hash-to-title.tsv` | 830 books with a `category` plus `sha256`, for M3 evaluation. The categories were derived from keyword counts (`fc_signal`), not assigned by hand: trust only `fc_signal` ≥ 2000. Now in `legacy/` |
 
 ## Verified facts (checked 2026-12-04, read-only)
 
@@ -65,4 +65,4 @@ Findings and their resolutions are logged in [docs/code-reviews.md](docs/code-re
 
 - Whether to read `articles/note/*.md` (hand-written notes cite PDFs by filename) as extra signal or as a link target in the Obsidian export.
 - Open Library ISBN lookup (M5): optional, needs network access.
-- Thresholds α, β, τ, k: to be set by the M3 hold-out evaluation; no defaults have been chosen.
+- ~~Thresholds α, β, τ, k~~: set by the M3 hold-out grid (`Params` in `index/tagger.py`: α 0.5, β 4.0, τ 0.15, k 8). Review bands: each kind's p75–p90 of inferred scores (`index/review.py`, calibrated 2026-12-05).

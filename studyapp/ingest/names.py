@@ -13,7 +13,7 @@ import sqlite3
 from pathlib import Path
 
 from studyapp.config import Paths
-from studyapp.ingest.identity import clean_title
+from studyapp.ingest.identity import clean_title, completes
 
 
 def _load(path: Path) -> dict:
@@ -53,7 +53,9 @@ def titles(conn: sqlite3.Connection, prefer: str) -> dict[str, str]:
     """{doc_id: title}: the first name from the `prefer` map ('books' or
     'articles'), falling back to the other one, then to a title derived from
     the PDF itself (derived_titles, `studyapp titles`) for documents with no
-    recorded name."""
+    recorded name. A recorded name wins over a derived title, except a
+    ScienceDirect download name, which cuts the title off: the derived title
+    replaces it when it is that title in full (identity.completes)."""
     result: dict[str, str] = {}
     rows = conn.execute(
         "SELECT doc_id, name FROM file_names ORDER BY doc_id, source = ? DESC, seq", (prefer,)
@@ -61,5 +63,7 @@ def titles(conn: sqlite3.Connection, prefer: str) -> dict[str, str]:
     for doc_id, name in rows:
         result.setdefault(doc_id, clean_title(name))
     for doc_id, title in conn.execute("SELECT doc_id, title FROM derived_titles"):
-        result.setdefault(doc_id, title)
+        name = result.get(doc_id)
+        if name is None or completes(name, title):
+            result[doc_id] = title
     return result

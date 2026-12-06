@@ -66,3 +66,48 @@ def test_fill_keeps_titles_through_reextraction_and_yields_to_a_real_name(v4, so
     record_name(v4, with_meta, "books", "Polymer Yearbook 16 (Pethrick).pdf")  # a real name wins
     refresh_titles(v4)
     assert title(with_meta) == "Polymer Yearbook 16 (Pethrick)"
+
+
+# --- full article titles from PDF metadata ------------------------------------------
+
+CUT = "Ultrathin-composite-Al2O3-LiAlO2-coating-on-trunca_2025_Journal-of-Power-Sou.pdf"
+FULL = "Ultrathin composite Al2O3/LiAlO2 coating on truncated octahedral LiNi0.5Mn1.5O4 cathodes"
+
+
+@pytest.mark.parametrize("name, title, expected", [
+    (CUT, FULL, True),
+    ("Effect-of-Catalyst-Layer-Components-Degradation-_2024_Int-J", "Effect of Catalyst Layer Components "
+     "Degradation on Mass Transport in PEM Fuel Cell", True),
+    (CUT, "Journal of Power Sources", False),                       # the journal, not the paper
+    (CUT, "Ultrathin coatings", False),                              # shorter than the name: not its full title
+    ("Internal Swelling Reactions in Concrete", "Internal Swelling Reactions in Concrete: A Guide", False),  # not a download name
+])
+def test_completes(name, title, expected):
+    from studyapp.ingest.identity import clean_title, completes
+    assert completes(clean_title(name), title) is expected
+
+
+def test_article_titles_complete_cut_names_and_survive_reingest(v4, source_paths):
+    from studyapp.ingest.titles import fill_article_titles
+    arts = source_paths.articles_dir
+    good, _ = _put(arts, _pdf_with_title([_words("gamma", 300)], FULL))
+    junk, _ = _put(arts, _pdf_with_title([_words("delta", 300)], "Journal of Power Sources"))
+    bare, _ = _put(arts, _make_pdf([_words("eps", 300)]))
+    for sha, name in ((good, CUT), (junk, "Mass-transport-in-gas-diffusion-layers-of-PEM-fuel-c_2024_Journal-of-Power.pdf"),
+                      (bare, "Hydrogen-crossover-through-thin-membranes-under-dyna_2023_Int-J-Hydrogen-En.pdf")):
+        record_name(v4, sha, "articles", name)
+    ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1)
+    title = lambda d: v4.execute("SELECT title FROM documents WHERE doc_id = ?", (d,)).fetchone()[0]  # noqa: E731
+    assert title(good) == CUT.removesuffix(".pdf")
+
+    dry = fill_article_titles(v4, source_paths, dry_run=True)
+    assert [d for d, _, _ in dry.completed] == [good] and title(good) == CUT.removesuffix(".pdf")
+
+    r = fill_article_titles(v4, source_paths)
+    assert [d for d, _, _ in r.completed] == [good] and [d for d, _, _ in r.disagree] == [junk] and r.no_metadata == 1
+    assert title(good) == FULL and title(junk).startswith("Mass-transport")
+    assert fill_article_titles(v4, source_paths).unchanged == 3            # read once per text
+
+    refresh_titles(v4)                                                     # a name refresh keeps the full title
+    ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1, force=True)  # so does re-extraction
+    assert title(good) == FULL

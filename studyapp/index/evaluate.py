@@ -101,19 +101,35 @@ def grid(h: HoldOut, base: Params = Params(), space: dict = GRID) -> list[Score]
 
 # --- book check ------------------------------------------------------------------
 
+# V2's categories came from keyword counts (the TSV's fc_signal column), not by hand:
+# weak-signal "fuel-cell" books include petroleum and heavy-metal handbooks. Recall is
+# therefore reported per signal tier; the strong tier is the meaningful one.
+SIGNAL_TIERS = ((2000, None), (1000, 2000), (0, 1000))
+
+
 @dataclass
 class BookCheck:
     fuel_books: int
-    fuel_hits: int           # fuel-cell books with a fuel-cell concept in their top 10
+    fuel_hits: int           # fuel-cell books with a fuel-cell concept in their top `top`
     control_books: int
     control_false: int       # control/modelling books with one
+    tiers: list[tuple[int, int | None, int, int]]    # (signal from, to, hits, books)
+
+
+def fuel_cell_concepts(conn: sqlite3.Connection) -> set[int]:
+    """Every active concept about fuel cells: a label containing "fuel cell", or a fuel-cell acronym."""
+    return {c for (c,) in conn.execute(
+        "SELECT DISTINCT l.concept_id FROM concept_labels l JOIN concepts c USING (concept_id) "
+        "WHERE c.status = 'active' AND (l.label LIKE '%fuel cell%' OR (l.kind = 'acronym' AND l.label IN "
+        "('pemfc', 'sofc', 'dmfc', 'mfc', 'pafc', 'mcfc', 'htpemfc')))")}
 
 
 def book_check(conn: sqlite3.Connection, tsv: Path, fuel_concepts: set[int], top: int = 10) -> BookCheck:
     with tsv.open(encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
     tagged = {d for (d,) in conn.execute("SELECT DISTINCT doc_id FROM doc_concepts")}
-    r = BookCheck(0, 0, 0, 0)
+    r = BookCheck(0, 0, 0, 0, [])
+    by_tier = {t: [0, 0] for t in SIGNAL_TIERS}
     for row in rows:
         doc_id = row["sha256"]
         if doc_id not in tagged:
@@ -126,7 +142,14 @@ def book_check(conn: sqlite3.Connection, tsv: Path, fuel_concepts: set[int], top
         if "fuel-cell" in row["category"]:
             r.fuel_books += 1
             r.fuel_hits += has
+            signal = int(row.get("fc_signal") or 0)
+            for lo, hi in SIGNAL_TIERS:
+                if signal >= lo and (hi is None or signal < hi):
+                    by_tier[(lo, hi)][0] += has
+                    by_tier[(lo, hi)][1] += 1
+                    break
         else:
             r.control_books += 1
             r.control_false += has
+    r.tiers = [(lo, hi, hits, n) for (lo, hi), (hits, n) in by_tier.items()]
     return r

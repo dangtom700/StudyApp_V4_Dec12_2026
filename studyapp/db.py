@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -313,8 +313,18 @@ CREATE TABLE concept_stats (
 );
 """
 
+# v10: M4 full-text search over chunk text (studyapp fts). Contentless: the text
+# stays in doc_text (chunk = substr by char offsets), the index holds only
+# postings, rowid = chunk_id. contentless_delete lets a re-indexed or removed
+# document's rows be deleted.
+SCHEMA_V10 = """
+CREATE VIRTUAL TABLE chunks_fts USING fts5(
+    text, content='', contentless_delete=1, tokenize='porter unicode61 remove_diacritics 2'
+);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

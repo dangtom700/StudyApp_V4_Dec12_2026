@@ -10,6 +10,9 @@
     studyapp query [FILE]      rank books and articles against a prompt (default: PROMPT.txt)
     studyapp cite HASH         what a document cites, and what cites it, in the library
     studyapp missing           papers the library cites most but doesn't have
+    studyapp search WORDS      full-text search (after `studyapp fts`), best page per document
+    studyapp recommend HASH    documents to read next, with the reasons
+    studyapp export            Obsidian vault: concept, book and article notes
     studyapp stats             corpus counts
 """
 from __future__ import annotations
@@ -240,6 +243,8 @@ def cmd_define(args) -> int:
 
 
 def cmd_concept(args) -> int:
+    from studyapp.use.concepts import concept_documents
+    from studyapp.use.display import display_title
     from studyapp.vocab.build import concept_view, find_concept
     from studyapp.vocab.define import definitions_of
 
@@ -250,9 +255,12 @@ def cmd_concept(args) -> int:
             raise SystemExit(f"no concept has the label {args.label!r} -- run `studyapp vocab` first?")
         v = concept_view(conn, cid)
         defs = definitions_of(conn, cid)
-        docs = conn.execute("SELECT d.doc_id, d.title FROM doc_keywords k JOIN documents d USING (doc_id) "
-                            "WHERE k.concept_id = ? GROUP BY d.doc_id ORDER BY d.title LIMIT ?",
-                            (cid, args.show)).fetchall()
+        books = concept_documents(conn, cid, "book", args.show)
+        articles = concept_documents(conn, cid, "article", args.show)
+        n_books, n_articles = conn.execute(
+            "SELECT count(DISTINCT CASE WHEN d.kind = 'book' THEN t.doc_id END), "
+            "count(DISTINCT CASE WHEN d.kind = 'article' THEN t.doc_id END) "
+            "FROM doc_concepts t JOIN documents d USING (doc_id) WHERE t.concept_id = ?", (cid,)).fetchone()
     finally:
         conn.close()
     print(f"[{v.concept_id}] {v.pref}  ({v.status}, author keyword of {v.support:,} article(s))")
@@ -268,22 +276,42 @@ def cmd_concept(args) -> int:
             print(f"  {heading}: " + "; ".join(name for _, name in items))
     if v.related:
         print("  related: " + "; ".join(f"{name} ({w:.1f})" for _, name, w in v.related))
-    if docs:
-        print(f"  articles (first {len(docs)}):")
-        for doc_id, title in docs:
-            print(f"    {doc_id[:12]}  {(title or '')[:80]}")
+    for heading, listed, n in (("books", books, n_books), ("articles", articles, n_articles)):
+        if not listed:
+            continue
+        print(f"  {heading} ({len(listed)} of {n:,}):")
+        for x in listed:
+            notes = [f"p.{x.first_page}"] if x.first_page else []
+            notes += ["author keyword"] if x.origin == "author" else []
+            notes += ["via narrower"] if x.via_narrower else []
+            notes += ["accepted"] if x.origin == "owner" else []
+            print(f"    {x.doc_id[:12]}  {display_title(x.title, x.doc_id)[:70]:<70}  {', '.join(notes)}")
     return 0
 
 
+def _print_article_titles(r, dry_run: bool, show: int) -> None:
+    verb = "would complete" if dry_run else "completed"
+    print(f"articles with a cut download name: {verb} {len(r.completed):,} from PDF metadata; "
+          f"{r.no_metadata:,} have no metadata title, {len(r.disagree):,} disagree (names kept); "
+          f"{r.unchanged:,} unchanged")
+    for _, name, title in r.completed[:show]:
+        print(f"  {name[:45]:<45} -> {title[:90]}")
+    for doc_id, name, meta in r.disagree[:show]:
+        print(f"  [disagrees] {doc_id[:12]}  {name[:40]}  vs  {meta[:60]}")
+
+
 def cmd_titles(args) -> int:
-    from studyapp.ingest.titles import fill_missing_titles
+    from studyapp.ingest.titles import fill_article_titles, fill_missing_titles
 
     paths = load_paths()
     conn = db.connect(paths.db)
     try:
+        a = fill_article_titles(conn, paths, force=args.force, dry_run=args.dry_run,
+                                progress=lambda i, n: print(f"  {i:,}/{n:,} articles", flush=True))
         r = fill_missing_titles(conn, paths, dry_run=args.dry_run)
     finally:
         conn.close()
+    _print_article_titles(a, args.dry_run, args.show)
     by_source: dict[str, int] = {}
     for _, source, _ in r.filled:
         by_source[source] = by_source.get(source, 0) + 1
@@ -336,18 +364,24 @@ def cmd_tag(args) -> int:
 
 
 def cmd_eval(args) -> int:
-    from studyapp.index.evaluate import book_check, evaluate, grid, holdout_signals
+    from studyapp.index.evaluate import book_check, evaluate, fuel_cell_concepts, grid, holdout_signals
     from studyapp.index.tagger import Params
-    from studyapp.vocab.build import find_concept
 
     paths = load_paths()
     conn = db.connect(paths.db)
     try:
         if args.books:
-            fuel = {c for c in (find_concept(conn, x) for x in ("fuel cell", "pemfc", "fuel cell system")) if c}
-            r = book_check(conn, paths.fuel_cell_books_tsv, fuel)
-            print(f"fuel-cell books with a fuel-cell concept in their top 10: {r.fuel_hits}/{r.fuel_books}")
-            print(f"control/modelling books with one (false positives): {r.control_false}/{r.control_books}")
+            fuel = fuel_cell_concepts(conn)
+            print(f"{len(fuel)} active fuel-cell concepts")
+            for top in (10, 30):
+                r = book_check(conn, paths.fuel_cell_books_tsv, fuel, top=top)
+                print(f"\ntop {top}:")
+                print(f"  fuel-cell books with a fuel-cell concept: {r.fuel_hits}/{r.fuel_books}")
+                for lo, hi, hits, n in r.tiers:
+                    span = f"V2 signal >= {lo}" if hi is None else f"V2 signal {lo}-{hi}"
+                    print(f"    {span:<22} {hits}/{n}" + (f"  ({hits / n:.0%})" if n else ""))
+                print(f"  control/modelling books with one (false positives): {r.control_false}/{r.control_books}")
+            print("\nV2's categories come from keyword counts; weak-signal 'fuel-cell' books are often other topics.")
             return 0
         h = holdout_signals(conn, paths.db, index_dir(paths.db), share=args.share, seed=args.seed, jobs=args.jobs)
     finally:
@@ -407,11 +441,165 @@ def cmd_review(args) -> int:
         conn.close()
     if not queue:
         print("nothing to review")
+    shown = None
     for p in queue:
+        if p.doc_id != shown:
+            shown = p.doc_id
+            print(f"\n{p.doc_id[:12]}  {'Book' if p.kind == 'book' else 'Article'}  {(p.title or '')[:80]}")
         page = f"p.{p.first_page}" if p.first_page else ""
-        print(f"  {p.score:.2f}  {p.doc_id[:12]}  {p.label[:40]:<40} {page:>7}  {(p.title or '')[:60]}")
+        print(f"    {p.score:.2f}  {p.label[:50]:<50} {page:>7}")
     if queue:
         print("\nstudyapp review accept|reject <hash> <concept>")
+    return 0
+
+
+def cmd_fts(args) -> int:
+    from studyapp.corpus.fts import build_fts
+
+    conn = db.connect(load_paths().db)
+    try:
+        print("indexing chunk text for full-text search...")
+        r = build_fts(conn, force=args.force, progress=lambda i, n: print(f"  {i:,}/{n:,} documents", flush=True))
+    finally:
+        conn.close()
+    print(f"  indexed {r.indexed:,} documents ({r.chunks:,} chunks); {r.unchanged:,} unchanged; "
+          f"{r.purged:,} rows of removed chunks deleted")
+    return 0
+
+
+def cmd_search(args) -> int:
+    from studyapp.corpus.fts import fts_ready
+    from studyapp.use.display import display_title
+    from studyapp.use.search import search
+    from studyapp.vocab.build import find_concept
+
+    conn = db.connect(load_paths().db)
+    try:
+        done, total = fts_ready(conn)
+        if not done:
+            raise SystemExit("no full-text index yet -- run `studyapp fts` first")
+        cid = None
+        if args.concept:
+            cid = find_concept(conn, args.concept)
+            if cid is None:
+                raise SystemExit(f"no concept has the label {args.concept!r}")
+        r = search(conn, " ".join(args.words), top=args.top, kind=args.kind, concept_id=cid,
+                   year_from=args.year_from, year_to=args.year_to)
+    finally:
+        conn.close()
+    if done < total:
+        print(f"(only {done:,} of {total:,} documents are indexed -- run `studyapp fts`)")
+    more = "+" if r.capped else ""
+    print(f"{r.query}: {r.n_chunks:,}{more} matching chunks; {len(r.hits)} documents shown")
+    for i, h in enumerate(r.hits, 1):
+        where = f"p.{h.page}" if h.page else f"chunk {h.chunk_seq}"
+        refs = "  [only in its references]" if h.in_references else ""
+        print(f"\n{i:3}  {KIND_TAG.get(h.kind, h.kind)}  {h.doc_id[:12]}  {display_title(h.title, h.doc_id)[:80]}")
+        print(f"     {where} ({h.n_chunks} matching chunk{'s' if h.n_chunks != 1 else ''}){refs}")
+        print(f"     \"{h.snippet}\"")
+    if r.facets:
+        print("\nconcepts in the matching passages (documents):")
+        print("  " + "; ".join(f"{label} ({n})" for _, label, n in r.facets))
+    return 0
+
+
+def cmd_recommend(args) -> int:
+    from studyapp.use.display import display_title
+    from studyapp.use.query import load_index
+    from studyapp.use.recommend import recommend
+
+    paths = load_paths()
+    conn = db.connect(paths.db)
+    try:
+        doc_id = _resolve_doc(conn, args.doc)
+        kind, title = conn.execute("SELECT kind, title FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        directory = index_dir(paths.db)
+        index = load_index(directory) if (directory / "doc_tfidf.npz").exists() else None
+        r = recommend(conn, index, doc_id, top=args.top, kind=args.kind, include_read=args.include_read)
+    finally:
+        conn.close()
+    print(f"{KIND_TAG.get(kind, kind)}  {doc_id}\n  {display_title(title, doc_id)}")
+    if r.seed_concepts:
+        print("  concepts: " + "; ".join(r.seed_concepts[:8]))
+    for i, x in enumerate(r.recs, 1):
+        why = []
+        if x.shared:
+            why.append("shares " + ", ".join(x.shared[:3]) + (f" +{len(x.shared) - 3}" if len(x.shared) > 3 else ""))
+        if x.citation:
+            why.append(x.citation)
+        if x.text:
+            why.append(f"text {x.text:.2f}")
+        print(f"\n{i:3}  {x.score:.2f}  {KIND_TAG.get(x.kind, x.kind)}  {x.doc_id[:12]}  {display_title(x.title, x.doc_id)[:70]}")
+        print(f"           {'; '.join(why)}")
+    if r.duplicates:
+        print("\npossible duplicates (near-identical text):")
+        for d, t, c in r.duplicates:
+            print(f"  {c:.3f}  {d[:12]}  {display_title(t, d)[:70]}")
+    return 0
+
+
+def cmd_meta(args) -> int:
+    from datetime import datetime, timezone
+
+    conn = db.connect(load_paths().db)
+    try:
+        doc_id = _resolve_doc(conn, args.doc)
+        if args.status or args.rating is not None or args.note is not None:
+            if args.rating is not None and not 1 <= args.rating <= 5:
+                raise SystemExit("--rating is 1 to 5")
+            with conn:
+                conn.execute("INSERT INTO user_meta(doc_id) VALUES (?) ON CONFLICT(doc_id) DO NOTHING", (doc_id,))
+                for column, value in (("read_status", args.status), ("rating", args.rating), ("notes", args.note)):
+                    if value is not None:
+                        conn.execute(f"UPDATE user_meta SET {column} = ? WHERE doc_id = ?", (value, doc_id))
+                conn.execute("UPDATE user_meta SET updated_at = ? WHERE doc_id = ?",
+                             (datetime.now(timezone.utc).isoformat(timespec="seconds"), doc_id))
+        row = conn.execute("SELECT read_status, rating, notes, updated_at FROM user_meta WHERE doc_id = ?",
+                           (doc_id,)).fetchone()
+    finally:
+        conn.close()
+    status, rating, note, at = row or (None, None, None, None)
+    print(f"{doc_id}\n  status: {status or '-'}   rating: {rating or '-'}   updated: {at or '-'}")
+    if note:
+        print(f"  note: {note}")
+    return 0
+
+
+def cmd_export(args) -> int:
+    from studyapp.use.export_obsidian import export_vault
+
+    paths = load_paths()
+    out = args.out or paths.root / "notes"
+    kinds = tuple(k for k in ("book", "article") if not (k == "article" and args.no_articles))
+    conn = db.connect(paths.db)
+    try:
+        related = None
+        if args.related:
+            from studyapp.use.query import load_index
+            from studyapp.use.recommend import recommend
+            index = load_index(index_dir(paths.db))
+            docs = {d: (k, t) for d, k, t in conn.execute("SELECT doc_id, kind, title FROM documents")}
+            row_of = {d: i for i, d in enumerate(index.doc_ids)}
+            print(f"finding {args.related} related documents per note (slow: about 0.5 s each)...")
+            related = lambda d: [x.doc_id for x in recommend(  # noqa: E731
+                conn, index, d, top=args.related, docs=docs, row_of=row_of).recs]
+        pdf_dirs = {"article": paths.articles_dir, "book": paths.book_archive_dir or paths.books_dir}
+        print(f"exporting notes to {out} ...")
+        r = export_vault(conn, out, pdf_dirs=pdf_dirs, kinds=kinds, related=related, prune=args.prune,
+                         progress=lambda i, n: print(f"  {i:,}/{n:,} notes", flush=True))
+    finally:
+        conn.close()
+    print("  " + ", ".join(f"{n:,} {folder}" for folder, n in r.notes.items()))
+    print(f"  {r.written:,} files written, {r.unchanged:,} unchanged")
+    for path in r.skipped:
+        print(f"  [kept: your file, not overwritten] {path}")
+    if r.pruned:
+        print(f"  {len(r.pruned):,} notes no longer generated were deleted (nothing written below their marker)")
+    for path in r.stale[:20]:
+        print(f"  [no longer generated, kept] {path}")
+    if len(r.stale) > 20:
+        print(f"  ... and {len(r.stale) - 20:,} more; --prune deletes those with nothing below the marker")
+    print(f"open {out} as a vault in Obsidian; start from INDEX.md")
     return 0
 
 
@@ -586,6 +774,12 @@ def cmd_add(args) -> int:
         print("[4/6] ingest")
         args.force, args.limit, args.batch = False, None, 8
         (_ingest_articles if args.corpus == "articles" else _ingest_books)(conn, paths, args)
+        if args.corpus == "articles":
+            from studyapp.ingest.titles import fill_article_titles
+            r = fill_article_titles(conn, paths)
+            if r.completed or r.disagree or r.no_metadata:
+                print(f"  full titles from PDF metadata: {len(r.completed):,} "
+                      f"({r.no_metadata + len(r.disagree):,} keep their download name)")
         print("[5/6] enrich")
         _run_enrich(conn, args)
     finally:
@@ -656,13 +850,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--jobs", type=int, default=4, help="worker processes scanning pages")
     p.set_defaults(func=cmd_define)
 
-    p = sub.add_parser("concept", help="show a concept: definitions, labels, broader/narrower/related, articles")
+    p = sub.add_parser("concept", help="show a concept: definitions, labels, broader/narrower/related, top books and articles")
     p.add_argument("label", help="any label or acronym of the concept, e.g. PEMFC")
-    p.add_argument("--show", type=int, default=10, help="how many narrower concepts and articles to list")
+    p.add_argument("--show", type=int, default=10, help="how many narrower concepts, books and articles to list")
     p.set_defaults(func=cmd_concept)
 
-    p = sub.add_parser("titles", help="give documents with no recorded download name a title from the PDF itself")
+    p = sub.add_parser("titles", help="titles from the PDF itself: full article titles, and documents with no name")
     p.add_argument("--dry-run", action="store_true", help="list the titles, store nothing")
+    p.add_argument("--force", action="store_true", help="re-read every article's metadata title")
     p.add_argument("--show", type=int, default=20, help="how many to list (default: 20)")
     p.set_defaults(func=cmd_titles)
 
@@ -700,6 +895,40 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--top", type=int, default=50, help="list the top N (default: 50)")
     p.add_argument("--csv", type=Path, help="write every match to this CSV file instead")
     p.set_defaults(func=cmd_missing)
+
+    p = sub.add_parser("fts", help="index chunk text for full-text search (M4; incremental)")
+    p.add_argument("--force", action="store_true", help="rebuild the whole index")
+    p.set_defaults(func=cmd_fts)
+
+    p = sub.add_parser("search", help="full-text search: exact words and phrases, best page per document")
+    p.add_argument("words", nargs="+", help='words (all required), "a phrase", or FTS5 syntax (OR, NOT, NEAR, pem*)')
+    p.add_argument("--top", type=int, default=20)
+    p.add_argument("--kind", choices=["book", "article"])
+    p.add_argument("--concept", help="only passages tagged with this concept (label or acronym)")
+    p.add_argument("--year-from", type=int, help="only articles from this year on")
+    p.add_argument("--year-to", type=int, help="only articles up to this year")
+    p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("recommend", help="documents to read next, from one you have (concepts, text, citations)")
+    p.add_argument("doc", help="file hash (or a unique prefix of it), or a DOI")
+    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--kind", choices=["book", "article"])
+    p.add_argument("--include-read", action="store_true", help="also documents marked read (`studyapp meta`)")
+    p.set_defaults(func=cmd_recommend)
+
+    p = sub.add_parser("meta", help="your reading status, rating and note for a document (never rebuilt)")
+    p.add_argument("doc", help="file hash (or a unique prefix of it), or a DOI")
+    p.add_argument("--status", choices=["unread", "reading", "read"])
+    p.add_argument("--rating", type=int, help="1-5; recommendations favour higher-rated documents")
+    p.add_argument("--note", help="a short note")
+    p.set_defaults(func=cmd_meta)
+
+    p = sub.add_parser("export", help="write an Obsidian vault: concept, book and article notes (M4)")
+    p.add_argument("--out", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
+    p.add_argument("--no-articles", action="store_true", help="books and concepts only")
+    p.add_argument("--related", type=int, default=0, help="add N recommended documents to each note (slow)")
+    p.add_argument("--prune", action="store_true", help="delete notes no longer generated that you didn't write in")
+    p.set_defaults(func=cmd_export)
 
     corpus_help = "which library's new downloads: articles/ or books/"
 

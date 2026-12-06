@@ -1,7 +1,13 @@
-"""Titles for documents with no recorded download name.
+"""Titles from the PDF itself, where the download name gives none or a cut one.
 
-A document's title normally comes from its download name (file_names). 331
-books had none: their hashes are in no name map. For those, in order:
+A document's title normally comes from its download name (file_names).
+
+Articles (fill_article_titles): ScienceDirect download names cut the title at
+~50-60 characters. The PDF's Title field completes it when it agrees with the
+name; see fill_article_titles.
+
+Documents with no name at all (fill_missing_titles): 331 books had none, their
+hashes are in no name map. For those, in order:
 
   1. pdf-metadata  the PDF's own Title field. Publishers fill it reliably
                    (324 of the 331, all correct on inspection). CRC Press
@@ -12,7 +18,8 @@ books had none: their hashes are in no name map. For those, in order:
 
 Results are kept in derived_titles, which names.titles() falls back to, so a
 re-extraction or refresh_titles() keeps them; a real download name, recorded
-later, still wins.
+later, still wins, unless it is a cut ScienceDirect name the derived title
+completes.
 """
 from __future__ import annotations
 
@@ -22,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from studyapp.config import Paths
-from studyapp.ingest.identity import is_sha256
+from studyapp.ingest.identity import clean_title, completes, download_title, is_sha256
 
 TITLE_MAX = 250
 _JUNK_RE = re.compile(r"(?i)untitled|microsoft (?:word|powerpoint)|^word - |\.(?:docx?|pdf|indd|qxd|tex|dvi)\b"
@@ -95,6 +102,74 @@ def _pdf_meta_title(path: Path) -> str | None:
 class TitleResult:
     filled: list[tuple[str, str, str]] = field(default_factory=list)   # (doc_id, source, title)
     unresolved: list[str] = field(default_factory=list)
+
+
+ARTICLE_TITLES_STAGE = "article-title"
+ARTICLE_TITLES_VERSION = 1      # part of the stage marker: bump to re-read every article
+
+
+@dataclass
+class ArticleTitleResult:
+    completed: list[tuple[str, str, str]] = field(default_factory=list)   # (doc_id, download name, full title)
+    no_metadata: int = 0           # no usable Title field, or no PDF: the download name stays
+    disagree: list[tuple[str, str, str]] = field(default_factory=list)    # (doc_id, name, metadata title)
+    unchanged: int = 0             # read before, text unchanged
+
+
+def fill_article_titles(conn: sqlite3.Connection, paths: Paths, *, force: bool = False, dry_run: bool = False,
+                        progress=None) -> ArticleTitleResult:
+    """Full titles for articles whose download name cuts the title off.
+
+    ScienceDirect names keep ~50-60 characters of the title. The PDF's Title
+    field holds it in full (96% of a 300-article sample, all agreeing with
+    their names). A metadata title is used only when it completes the name
+    (identity.completes); then it goes to derived_titles, which names.titles()
+    prefers over the cut name. Incremental: each article is read once per
+    doc_text hash (stage_state 'article-title')."""
+    result = ArticleTitleResult()
+    names: dict[str, str] = {}
+    for doc_id, name in conn.execute("SELECT doc_id, name FROM file_names WHERE source = 'articles' ORDER BY doc_id, seq"):
+        names.setdefault(doc_id, clean_title(name))
+    rows = conn.execute(
+        "SELECT d.doc_id, coalesce(t.text_sha256, ''), s.text_sha256 FROM documents d "
+        "LEFT JOIN doc_text t USING (doc_id) "
+        "LEFT JOIN stage_state s ON s.doc_id = d.doc_id AND s.stage = ? "
+        "WHERE d.kind = 'article' ORDER BY d.doc_id", (ARTICLE_TITLES_STAGE,)).fetchall()
+    todo = []
+    for doc_id, sha, done in rows:
+        name = names.get(doc_id)
+        if name is None or download_title(name) is None:
+            continue
+        marker = f"{sha}/v{ARTICLE_TITLES_VERSION}"
+        if not force and done == marker:
+            result.unchanged += 1
+        else:
+            todo.append((doc_id, name, marker))
+    for i, (doc_id, name, marker) in enumerate(todo, 1):
+        path = paths.articles_dir / f"{doc_id}.pdf"
+        meta = _pdf_meta_title(path) if path.is_file() else None
+        full = meta if meta and completes(name, meta) else None
+        if full:
+            result.completed.append((doc_id, name, full))
+        elif meta:
+            result.disagree.append((doc_id, name, meta))
+        else:
+            result.no_metadata += 1
+        if not dry_run:
+            if full:
+                conn.execute("INSERT INTO derived_titles(doc_id, title, source) VALUES (?, ?, 'pdf-metadata') "
+                             "ON CONFLICT(doc_id) DO UPDATE SET title = excluded.title, source = excluded.source",
+                             (doc_id, full))
+            else:                        # a full title found earlier no longer agrees (--force): back to the name
+                conn.execute("DELETE FROM derived_titles WHERE doc_id = ?", (doc_id,))
+            conn.execute("UPDATE documents SET title = ? WHERE doc_id = ?", (full or name, doc_id))
+            conn.execute("INSERT INTO stage_state(doc_id, stage, text_sha256) VALUES (?, ?, ?) "
+                         "ON CONFLICT(doc_id, stage) DO UPDATE SET text_sha256 = excluded.text_sha256",
+                         (doc_id, ARTICLE_TITLES_STAGE, marker))
+            conn.commit()
+        if progress and (i % 500 == 0 or i == len(todo)):
+            progress(i, len(todo))
+    return result
 
 
 def fill_missing_titles(conn: sqlite3.Connection, paths: Paths, *, dry_run: bool = False) -> TitleResult:
