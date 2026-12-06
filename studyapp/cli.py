@@ -467,6 +467,12 @@ def cmd_fts(args) -> int:
     return 0
 
 
+def _search_text(words: list[str]) -> str:
+    """The shell strips quotes but keeps a quoted group as one argument:
+    `studyapp search "cathode flooding" model` -> `"cathode flooding" model`."""
+    return " ".join(f'"{w}"' if " " in w.strip() and '"' not in w else w for w in words)
+
+
 def cmd_search(args) -> int:
     from studyapp.corpus.fts import fts_ready
     from studyapp.use.display import display_title
@@ -483,7 +489,7 @@ def cmd_search(args) -> int:
             cid = find_concept(conn, args.concept)
             if cid is None:
                 raise SystemExit(f"no concept has the label {args.concept!r}")
-        r = search(conn, " ".join(args.words), top=args.top, kind=args.kind, concept_id=cid,
+        r = search(conn, _search_text(args.words), top=args.top, kind=args.kind, concept_id=cid,
                    year_from=args.year_from, year_to=args.year_to)
     finally:
         conn.close()
@@ -901,7 +907,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_fts)
 
     p = sub.add_parser("search", help="full-text search: exact words and phrases, best page per document")
-    p.add_argument("words", nargs="+", help='words (all required), "a phrase", or FTS5 syntax (OR, NOT, NEAR, pem*)')
+    p.add_argument("words", nargs="+", help='words (all required); a quoted group is a phrase ("cathode flooding"); or FTS5 syntax (OR, NOT, NEAR, pem*)')
     p.add_argument("--top", type=int, default=20)
     p.add_argument("--kind", choices=["book", "article"])
     p.add_argument("--concept", help="only passages tagged with this concept (label or acronym)")

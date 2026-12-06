@@ -4,14 +4,14 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-05)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M3 are done on the full library; M4 (search, recommendations, Obsidian export) is built and tested** (174 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 181 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
 
 | Stage | Module | State |
 |---|---|---|
 | ingest articles | `ingest/pdf.py` | **Done**: 9,158 extracted, 0 failed; 143,314 pages, 101,922 chunks, all with page spans |
 | ingest books | `ingest/pdf.py` | **Done** (2026-12-04): 9,355 extracted, 0 failed. Library: 18,557 documents, 3.29 M pages, 1.27 M chunks |
 | ingest fallback | `ingest/bootstrap.py` | **Done**: 44 inserted from V2 text (the 45th had PDF text). These 44 have no pages |
-| titles | `ingest/titles.py` | **Done**: 331 books had no download name; 324 titled from PDF metadata, 7 from the first page (`derived_titles`). **Article full titles** (built 2026-12-05, to run): ScienceDirect download names cut the title at ~50–60 chars; the PDF Title field completes it (96% of a 300-article sample, all agreeing). Used only when it matches the cut name (`identity.completes`); `add articles` does it for new downloads |
+| titles | `ingest/titles.py` | **Done**: 331 books had no download name; 324 titled from PDF metadata, 7 from the first page (`derived_titles`). **Article full titles** (done 2026-12-05): ScienceDirect download names cut the title at ~50–60 chars; the PDF Title field completed **8,640 of 9,142**; 472 have no metadata title, 30 disagree with their name (DOI-only metadata, `[formula omitted]`, a RETRACTED prefix dropped) and keep it. Used only when it matches the cut name (`identity.completes`); `add articles` does it for new downloads |
 | vectors | `corpus/vectors.py` | **Done**: 18,557 documents × 1.0 M stems, 31.2 M nonzeros |
 | query | `use/query.py` | Built. A trial on 1,221 documents gave sensible rankings in 40–110 ms |
 | dedupe / sweep | `prep/dedupe.py` | Built and tested. `sweep` (library duplicates, report only) needs the fingerprints, after the books finish |
@@ -23,14 +23,14 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | M1 vocabulary | `vocab/` (normalize, acronyms, cluster, hierarchy, build) | **Done** (`studyapp vocab`, same as the trial): 45,266 keyword uses → 27,300 concepts, **2,248 active**; all PEMFC variants in one concept (460 articles), `fuel cell` separate (broader); no labels ≤2 chars; no false merges among 29 multi-head clusters |
 | M2 profiles + definitions | `vocab/` (profiles, definitions, wikipedia, define) | **Done** (`studyapp define`, ~25 min): **72.2% of active concepts have a mined definition** (1,622/2,248; target ≥70%), 77.2% with a Wikipedia lead as fallback. Primary definitions: 1,557 mined (mostly from books), 178 Wikipedia. Hand spot-check: ~21/30 good. wiki_topics: 64 merged into article concepts, 1,961 kept as Wikipedia concepts |
 | M3 tagging | `index/` (tagger, rollup, evaluate, review) | **Done** (2026-12-05): all 18,557 documents; 6.0 M chunk tags, 535k inferred + 17.7k author document tags. Article hold-out: **P@5 0.248** (ceiling 0.472: hidden articles have ~2 active-concept keywords; target 0.4), **R@10 0.655**. Book check (`eval --books`, 23 fuel-cell concepts): fuel-cell books with V2 signal ≥2000 have one in their top 10 in **26/31** (top 30: 30/31); control books 9/705 false positives. `REVIEW_BANDS` calibrated. ~21 min for the library with `--jobs 10` |
-| M4 search | `corpus/fts.py`, `use/search.py` | Built and tested; **index not built yet** (`studyapp fts`: schema v10 adds contentless FTS5 over chunk text; expect tens of minutes and a few GB). BM25 per chunk, best page and sentence per document, concept facets, `--concept/--kind/--year` filters; a document matching only in its reference list ranks last |
+| M4 search | `corpus/fts.py`, `use/search.py` | **Done** (2026-12-05): 18,557 documents, 1,271,321 chunks, ~55 min; contentless FTS5 (schema v10) added 2.1 GB (DB 24.2 GB). A search takes a few seconds including conda start-up. A quoted argument is a phrase. BM25 per chunk, best page and sentence per document, concept facets, `--concept/--kind/--year` filters; a document matching only in its reference list ranks last |
 | M4 concept pages | `use/concepts.py` | `studyapp concept` lists top books and articles (with page, author keyword / via narrower), owner verdicts applied |
 | M4 recommendations | `use/recommend.py` | Built; tried on real data (read-only): text cosine + shared concepts (IDF-weighted) + citations, ratings from `user_meta`, MMR, read documents skipped, near-copies listed apart. ~0.8 s per seed |
-| M4 Obsidian export | `use/export_obsidian.py` | Built; trial export of the real library (read-only, scratch folder): 4,209 concept + 9,401 book + 9,156 article notes in ~7 min. Relative markdown links, aliases in frontmatter, owner text below the marker kept, unchanged files not rewritten |
+| M4 Obsidian export | `use/export_obsidian.py` | **Done**: `<STUDYAPP_ROOT>/notes` (= `../notes`), 4,209 concept + 9,401 book + 9,156 article notes, 427k links, 0 broken, 0 orphans; ~7–15 min. Relative markdown links, aliases in frontmatter, owner text below the marker kept, unchanged files not rewritten |
 | M5 (lazy re-extraction, ISBN, …) | | Not started |
 
 **Next, in this order** (stages that write must not overlap; see Gotchas):
-1. `studyapp titles` (full article titles), then `studyapp fts` (first command on schema v10; builds the search index), then try `studyapp search`; `studyapp export` into `<STUDYAPP_ROOT>/notes` and open it in Obsidian (M4's "done when").
+1. Open `../notes` in Obsidian (M4's "done when": concept and book notes render with working links). Search ranking: documents rank by their best chunk; weighting the number of matching chunks would favour handbooks over a passing mention.
 2. Known cost: after `studyapp add`, the index changes, so `tag` refuses until `define` has rebuilt the profiles. `define` rescans every page for definitions (~25 min) even when only profiles are needed. Worth splitting into `profiles` (seconds) and `define`, or caching definition candidates per document.
 
 Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.md).

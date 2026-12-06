@@ -88,17 +88,32 @@ def search(conn: sqlite3.Connection, text: str, *, top: int = 20, kind: str | No
     q = fts_query(text)
     if not q:
         return SearchResult(q, [], 0, False)
-    sql = ("SELECT f.rowid, bm25(chunks_fts), c.doc_id, c.seq, c.char_start, c.char_end, c.page_start "
-           "FROM chunks_fts f JOIN chunks c ON c.chunk_id = f.rowid "
-           "WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?")
+    # Kind and year filter in SQL, before the MAX_CHUNKS cap, so that e.g. books
+    # are not crowded out of a common phrase by articles.
+    where, params = ["chunks_fts MATCH ?"], []
+    joins = "JOIN chunks c ON c.chunk_id = f.rowid"
+    if kind:
+        joins += " JOIN documents d ON d.doc_id = c.doc_id"
+        where.append("d.kind = ?")
+        params.append(kind)
+    if year_from is not None or year_to is not None:
+        joins += " JOIN article_meta m ON m.doc_id = c.doc_id"
+        if year_from is not None:
+            where.append("m.year >= ?")
+            params.append(year_from)
+        if year_to is not None:
+            where.append("m.year <= ?")
+            params.append(year_to)
+    sql = (f"SELECT f.rowid, bm25(chunks_fts), c.doc_id, c.seq, c.char_start, c.char_end, c.page_start "
+           f"FROM chunks_fts f {joins} WHERE {' AND '.join(where)} ORDER BY rank LIMIT ?")
     try:
-        rows = conn.execute(sql, (q, MAX_CHUNKS)).fetchall()
+        rows = conn.execute(sql, (q, *params, MAX_CHUNKS)).fetchall()
     except sqlite3.OperationalError:
         # Looked like FTS5 syntax but isn't (`Note: fuel cell`, an unbalanced quote): plain words.
         q = " ".join(f'"{w}"' for w in _WORD_RE.findall(text))
         if not q:
             return SearchResult(q, [], 0, False)
-        rows = conn.execute(sql, (q, MAX_CHUNKS)).fetchall()
+        rows = conn.execute(sql, (q, *params, MAX_CHUNKS)).fetchall()
     capped = len(rows) == MAX_CHUNKS
 
     docs = {d: (k, t, y) for d, k, t, y in _doc_info(conn, {r[2] for r in rows})}

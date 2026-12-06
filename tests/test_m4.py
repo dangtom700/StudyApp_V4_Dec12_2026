@@ -251,3 +251,10 @@ def test_export_name_clashes_and_prune(library, tmp_path):
     assert not (vault / "books" / f"Predictive Control ({BOOK_FC[:8]}).md").exists()
     # the other book's note, and the concept only it was tagged with
     assert sorted(p.name for p in r.pruned) == ["Fuel cell.md", f"Predictive Control ({BOOK_FC[:8]}).md"]
+
+
+def test_cli_turns_a_quoted_group_into_a_phrase():
+    from studyapp.cli import _search_text
+    assert _search_text(["cathode flooding", "model"]) == '"cathode flooding" model'
+    assert _search_text(["pem*", "OR", "sofc"]) == "pem* OR sofc"
+    assert _search_text(['"already quoted" here']) == '"already quoted" here'
