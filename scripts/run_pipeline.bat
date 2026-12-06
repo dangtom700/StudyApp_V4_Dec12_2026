@@ -44,11 +44,11 @@ set "JOBS=10"          & rem worker processes for add, define, tag, eval (12 log
 set "OFFLINE=0"        & rem 1: define asks Wikipedia nothing (cached pages still used)
 set "EXPORT_OUT="      & rem empty: <STUDYAPP_ROOT>\notes
 set "EXPORT_ARTICLES=1"& rem 0: export books and concepts only
-set "EXPORT_RELATED=0" & rem N recommended documents per note (slow: ~3 h for the library)
+set "EXPORT_RELATED=10" & rem N recommended documents per note (slow: ~3 h for the library)
 set "EXPORT_PRUNE=0"   & rem 1: delete notes no longer generated that you did not write in
 set "DRY_RUN=0"
 set "KEEP_GOING=0"     & rem 1: carry on after a failed stage
-set "LOG=0"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
+set "LOG=1"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
 
 set "STAGES=articles books vocab profiles tag fts define export evalbooks eval review stats"
 for %%S in (%STAGES%) do set "FORCE_%%S=0"
