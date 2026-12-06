@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -337,8 +337,23 @@ SET text_sha256 = substr(text_sha256, 1, 64) || '@' ||
 WHERE stage IN ('fts', 'tags') AND instr(text_sha256, '@') = 0;
 """
 
+# v12: V2's Wikipedia topic texts live in the database (imported once from
+# legacy/wiki_topics by `studyapp import-legacy` or `define`), so `define`
+# no longer depends on a folder that can be deleted. And the concept id
+# high-water mark: ids are never reused (tag_review and vault notes refer to
+# them), so new ones start above every id ever issued, not above the current max.
+SCHEMA_V12 = """
+CREATE TABLE wiki_topics (
+    title TEXT PRIMARY KEY,         -- from the file name: 'abnormal psychology'
+    text  TEXT NOT NULL
+);
+INSERT INTO build_state(stage, fingerprint)
+SELECT 'concept_id_high', CAST(max(concept_id) AS TEXT) FROM concepts HAVING count(*) > 0;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
+                         SCHEMA_V12]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
@@ -387,3 +402,18 @@ def set_fingerprint(conn: sqlite3.Connection, stage: str, fingerprint: str) -> N
         "ON CONFLICT(stage) DO UPDATE SET fingerprint = excluded.fingerprint",
         (stage, fingerprint),
     )
+
+
+CONCEPT_ID_HIGH = "concept_id_high"
+
+
+def new_concept_ids(conn: sqlite3.Connection, n: int) -> list[int]:
+    """`n` concept ids never issued before. A deleted concept's id is not
+    reused: tag_review verdicts and vault notes refer to ids, and would
+    otherwise attach to whatever concept got the id next. Runs inside the
+    caller's transaction, so the mark rolls back with the concepts."""
+    top = conn.execute("SELECT max(concept_id) FROM concepts").fetchone()[0] or 0
+    start = max(top, int(get_fingerprint(conn, CONCEPT_ID_HIGH) or 0)) + 1
+    if n > 0:
+        set_fingerprint(conn, CONCEPT_ID_HIGH, str(start + n - 1))
+    return list(range(start, start + n))

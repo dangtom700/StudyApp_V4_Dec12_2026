@@ -13,6 +13,7 @@
     studyapp search WORDS      full-text search (after `studyapp fts`), best page per document
     studyapp recommend HASH    documents to read next, with the reasons
     studyapp export            Obsidian vault: concept, book and article notes
+    studyapp import-legacy     copy what V4 still reads from legacy/ into the database (once)
     studyapp stats             corpus counts
 """
 from __future__ import annotations
@@ -803,6 +804,36 @@ def cmd_add(args) -> int:
     return cmd_vectors(argparse.Namespace(jobs=args.jobs, force=False))
 
 
+def cmd_import_legacy(args) -> int:
+    """legacy/ -> the database, so the folder can be deleted: the V2/V3
+    compression ledgers (or `compress --library` would compress those files a
+    second time) and V2's Wikipedia topics (read by every `define`)."""
+    from studyapp.prep.compress import IMPORT_STAGE, import_legacy_logs
+    from studyapp.vocab.define import adopt_topics
+    from studyapp.vocab.wikipedia import import_topics
+
+    paths = load_paths()
+    conn = db.connect(paths.db)
+    try:
+        before = db.get_fingerprint(conn, IMPORT_STAGE)
+        rows = import_legacy_logs(conn, paths)
+        n_log = conn.execute("SELECT count(*) FROM compression_log").fetchone()[0]
+        print(f"compression ledgers: {rows:,} rows imported" if rows else
+              f"compression ledgers: {'already imported' if before else 'none found'} ({n_log:,} rows in compression_log)")
+        topics_dir = paths.v2_wiki_topics
+        changed = import_topics(conn, topics_dir)
+        adopted = adopt_topics(conn)
+        conn.commit()
+        n_topics = conn.execute("SELECT count(*) FROM wiki_topics").fetchone()[0]
+        print(f"Wikipedia topics: {changed:,} imported or updated from {topics_dir} ({n_topics:,} in the database)"
+              if topics_dir.is_dir() else f"Wikipedia topics: {topics_dir} not found ({n_topics:,} in the database)")
+        if adopted:
+            print("  `define` is still current (it read these same topics)")
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_stats(args) -> int:
     conn = db.connect(load_paths().db)
     try:
@@ -981,11 +1012,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="screen, list compression and renames; change nothing")
     p.set_defaults(func=cmd_add)
 
+    p = sub.add_parser("import-legacy", help="copy the compression ledgers and Wikipedia topics from legacy/ into the database")
+    p.set_defaults(func=cmd_import_legacy)
+
     p = sub.add_parser("stats", help="print corpus counts")
     p.set_defaults(func=cmd_stats)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    from studyapp.use.query import IndexIncomplete
+    from studyapp.vocab.define import NoTopics
+    try:
+        return args.func(args)
+    except (IndexIncomplete, NoTopics) as e:     # the message says what to run
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

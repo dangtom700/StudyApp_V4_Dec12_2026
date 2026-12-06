@@ -47,7 +47,7 @@ PREPROOF = (
 
 
 def test_elsevier_first_page():
-    m = parse_first_page(ELSEVIER, doi="10.1016/j.cnsns.2026.109123", title="x_2019_y")
+    m = parse_first_page(ELSEVIER, doi="10.1016/j.cnsns.2026.109123", name="x_2019_y")
     assert m.journal == "Communications in Nonlinear Science and Numerical Simulation"
     assert m.journal_code == "cnsns"
     assert m.year == 2026                                # the DOI's year beats the file name's
@@ -60,7 +60,7 @@ def test_elsevier_first_page():
 
 
 def test_inline_keywords_and_plain_abstract():
-    m = parse_first_page(CONFERENCE, title="Some paper_2024")
+    m = parse_first_page(CONFERENCE, name="Some paper_2024")
     assert m.keywords == ["Large Language Models", "Python Code Generation",
                           "Statistical Pattern Discovery", "Tabular Data Analysis"]
     assert m.abstract.startswith("We test whether") and "©" not in m.abstract
@@ -112,3 +112,16 @@ def test_enrich_meta_is_incremental_and_keeps_mapped_keywords(v4):
     assert enrich_meta(v4).parsed == 1
     rows = dict(v4.execute("SELECT raw_keyword, concept_id FROM doc_keywords WHERE doc_id = ?", (doc,)))
     assert "Proton exchange membrane fuel cell" not in rows and rows["Water management"] == 1
+
+
+def test_enrich_year_falls_back_to_the_download_name_not_the_full_title(v4):
+    from studyapp.prep.common import record_name
+    doc = "e" * 64
+    page = "Some conference paper\nAbstract\nWe study cancer incidence.\n1. Introduction\nText."
+    _put_article(v4, doc, page)
+    v4.execute("UPDATE documents SET doi = NULL, title = 'Sex ratio disparities: an exploration of GLOBOCAN 2022' "
+               "WHERE doc_id = ?", (doc,))
+    record_name(v4, doc, "articles", "Sex-ratio-disparities-in-the-two-most-common-cance_2026_Journal.pdf")
+    v4.commit()
+    enrich_meta(v4)
+    assert v4.execute("SELECT year FROM article_meta WHERE doc_id = ?", (doc,)).fetchone()[0] == 2026

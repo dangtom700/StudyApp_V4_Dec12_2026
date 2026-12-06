@@ -247,13 +247,33 @@ class Topic:
     cos: float = 0.0
 
 
-def load_topics(topics_dir: Path, index: Index) -> list[Topic]:
-    out = []
+def import_topics(conn: sqlite3.Connection, topics_dir: Path) -> int:
+    """Copy V2's topic texts (<title>.txt, underscores for spaces) into
+    wiki_topics. Additive: a file missing from the folder keeps its row, so
+    the folder can be deleted once imported. Returns rows added or changed.
+    The caller commits."""
+    if not topics_dir.is_dir():
+        return 0
+    before = conn.total_changes
     for path in sorted(topics_dir.glob("*.txt")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        title = path.stem.replace("_", " ").strip()
-        out.append(Topic(title, first_paragraph(text), page_url(title), weights(index, text)))
-    return out
+        conn.execute("INSERT INTO wiki_topics(title, text) VALUES (?, ?) "
+                     "ON CONFLICT(title) DO UPDATE SET text = excluded.text WHERE text != excluded.text",
+                     (path.stem.replace("_", " ").strip(), path.read_text(encoding="utf-8", errors="replace")))
+    return conn.total_changes - before
+
+
+def topics_digest(conn: sqlite3.Connection) -> str:
+    """Changes whenever a topic is added, removed or edited: part of `define`'s fingerprint."""
+    import hashlib
+    h = hashlib.sha256()
+    for title, text in conn.execute("SELECT title, text FROM wiki_topics ORDER BY title"):
+        h.update(f"{title}\t{hashlib.sha256(text.encode()).hexdigest()}\n".encode())
+    return h.hexdigest()[:16]
+
+
+def load_topics(conn: sqlite3.Connection, index: Index) -> list[Topic]:
+    return [Topic(title, first_paragraph(text), page_url(title), weights(index, text))
+            for title, text in conn.execute("SELECT title, text FROM wiki_topics ORDER BY title")]
 
 
 def match_topics(topics: list[Topic], profiles: Profiles, labels: dict[str, int]) -> None:

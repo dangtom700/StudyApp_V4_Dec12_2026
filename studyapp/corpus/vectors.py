@@ -38,6 +38,7 @@ import scipy.sparse as sp
 
 from studyapp import db
 from studyapp.text import tokenize
+from studyapp.use.query import BUILDING
 
 VOCAB_MIN_DF = 3
 # No upper cutoff: idf already discounts common stems, and a cutoff drops them
@@ -137,7 +138,8 @@ def _fingerprint(conn: sqlite3.Connection) -> str:
 
 def build_index(conn: sqlite3.Connection, out_dir: Path, force: bool = False) -> BuildInfo:
     fingerprint = _fingerprint(conn)
-    if not force and db.get_fingerprint(conn, STAGE) == fingerprint and (out_dir / "doc_tfidf.npz").is_file():
+    if (not force and db.get_fingerprint(conn, STAGE) == fingerprint and (out_dir / "doc_tfidf.npz").is_file()
+            and not (out_dir / BUILDING).exists()):
         return BuildInfo(skipped=True)
 
     rows = lambda: conn.execute("SELECT doc_id, terms FROM doc_terms ORDER BY doc_id")  # noqa: E731
@@ -178,13 +180,21 @@ def build_index(conn: sqlite3.Connection, out_dir: Path, force: bool = False) ->
         shape=(n, len(stems)),
     )
 
+    # Every file is written under a temporary name first, then all are swapped
+    # in while BUILDING exists: a reader (query.check_index_files) refuses
+    # the directory until the set is whole again. The fingerprint comes last.
     out_dir.mkdir(parents=True, exist_ok=True)
-    tmp = out_dir / "doc_tfidf.tmp.npz"
-    sp.save_npz(tmp, matrix)
-    np.save(out_dir / "idf.npy", idf)
-    (out_dir / "stems.json").write_text(json.dumps(stems), encoding="utf-8")
-    (out_dir / "doc_ids.json").write_text(json.dumps(doc_ids), encoding="utf-8")
-    os.replace(tmp, out_dir / "doc_tfidf.npz")   # last: a half-written index is never "current"
+    tmp = {name: out_dir / f"{name}.tmp" for name in ("doc_tfidf.npz", "idf.npy", "stems.json", "doc_ids.json")}
+    with open(tmp["doc_tfidf.npz"], "wb") as f:
+        sp.save_npz(f, matrix)
+    with open(tmp["idf.npy"], "wb") as f:
+        np.save(f, idf)
+    tmp["stems.json"].write_text(json.dumps(stems), encoding="utf-8")
+    tmp["doc_ids.json"].write_text(json.dumps(doc_ids), encoding="utf-8")
+    (out_dir / BUILDING).touch()
+    for name, path in tmp.items():
+        os.replace(path, out_dir / name)
+    (out_dir / BUILDING).unlink()
     db.set_fingerprint(conn, STAGE, fingerprint)
     conn.commit()
     return BuildInfo(skipped=False, n_docs=n, n_stems=len(stems), nnz=matrix.nnz)

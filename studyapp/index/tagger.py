@@ -44,6 +44,7 @@ import scipy.sparse as sp
 from studyapp import db
 from studyapp.index.rollup import DocTag, broader_map, concept_weights, rollup
 from studyapp.text import tokenize
+from studyapp.use.query import check_index_files
 from studyapp.vocab.normalize import singularize
 from studyapp.vocab.profiles import Profiles, digest, load_profiles, restrict
 
@@ -344,6 +345,7 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
     from studyapp.vocab.define import profiles_current
     if not profiles_current(conn):
         raise StaleProfiles("the concept profiles predate the vocabulary or the index -- run `studyapp define` first")
+    check_index_files(index_dir)            # here, not in the workers: an error there is only "BrokenProcessPool"
     result = TagResult()
     # Rows of concepts deleted or rejected since (an owner's 'rejected' Wikipedia concept) are dropped.
     active = {c for (c,) in conn.execute("SELECT concept_id FROM concepts WHERE status = 'active'")}

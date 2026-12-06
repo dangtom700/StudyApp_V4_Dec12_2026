@@ -185,6 +185,37 @@ def test_build_definitions_end_to_end(v4, source_paths, tmp_path):
     assert v4.execute("SELECT concept_id FROM concepts WHERE source = 'wikipedia'").fetchone()[0] == dutch[0][0]
     assert v4.execute("SELECT count(*) FROM concept_definitions WHERE source_kind = 'manual'").fetchone()[0] == 1
 
+    # The topic folder deleted (legacy cleanup): the topics are in the database, nothing is lost.
+    for f in topics.iterdir():
+        f.unlink()
+    topics.rmdir()
+    r3 = build_definitions(v4, source_paths.db, index_dir, topics, wiki=False, force=True, jobs=1, log=lambda *a: None)
+    assert r3.wiki_concepts == 1 and r3.topics == 2
+    assert v4.execute("SELECT concept_id FROM concepts WHERE source = 'wikipedia'").fetchone()[0] == dutch[0][0]
+
+    # No topics at all, yet Wikipedia concepts exist: refused rather than deleting them.
+    from studyapp.vocab.define import NoTopics
+    v4.execute("DELETE FROM wiki_topics")
+    v4.commit()
+    with pytest.raises(NoTopics):
+        build_definitions(v4, source_paths.db, index_dir, None, wiki=False, force=True, jobs=1, log=lambda *a: None)
+    assert v4.execute("SELECT count(*) FROM concepts WHERE source = 'wikipedia'").fetchone()[0] == 1
+
+
+def test_topics_join_the_fingerprint_and_an_old_one_is_adopted(v4, tmp_path):
+    from studyapp import db
+    from studyapp.vocab.define import STAGE, _fingerprint, adopt_topics
+    topics = tmp_path / "t"
+    topics.mkdir()
+    (topics / "fuel_cell.txt").write_text("A fuel cell converts chemical energy.", encoding="utf-8")
+    old = _fingerprint(v4, True).rsplit("/topics:", 1)[0]          # what `define` recorded before v12
+    db.set_fingerprint(v4, STAGE, old)
+    assert wikipedia.import_topics(v4, topics) == 1 and wikipedia.import_topics(v4, topics) == 0
+    assert adopt_topics(v4) and db.get_fingerprint(v4, STAGE) == _fingerprint(v4, True)
+    (topics / "fuel_cell.txt").write_text("Edited.", encoding="utf-8")
+    assert wikipedia.import_topics(v4, topics) == 1
+    assert db.get_fingerprint(v4, STAGE) != _fingerprint(v4, True)  # an edited topic makes `define` rerun
+
 
 def test_redirected_and_list_pages_are_not_definitions():
     page = lambda title, extract: wikipedia.WikiPage("q", title, 1, 1, "u", extract, False)  # noqa: E731

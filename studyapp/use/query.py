@@ -19,6 +19,21 @@ import scipy.sparse as sp
 from studyapp.text import tokenize
 
 
+BUILDING = ".building"     # present while `studyapp vectors` replaces the index files
+
+
+class IndexIncomplete(RuntimeError):
+    pass
+
+
+def check_index_files(directory: Path) -> None:
+    """Refuse an index whose files are not from one build: an interrupted
+    rebuild leaves new stems or doc ids next to the old matrix, and every
+    score would go to the wrong document."""
+    if (directory / BUILDING).exists():
+        raise IndexIncomplete(f"the last index build in {directory} was interrupted: run `studyapp vectors --force`")
+
+
 @dataclass
 class Index:
     matrix: sp.csr_matrix      # docs x stems, rows L2-normalized
@@ -29,14 +44,19 @@ class Index:
 
 
 def load_index(directory: Path) -> Index:
+    check_index_files(directory)
     stems = json.loads((directory / "stems.json").read_text(encoding="utf-8"))
-    return Index(
+    index = Index(
         matrix=sp.load_npz(directory / "doc_tfidf.npz").tocsr(),
         idf=np.load(directory / "idf.npy"),
         stems=stems,
         col={s: i for i, s in enumerate(stems)},
         doc_ids=json.loads((directory / "doc_ids.json").read_text(encoding="utf-8")),
     )
+    if index.matrix.shape != (len(index.doc_ids), len(stems)) or len(index.idf) != len(stems):
+        raise IndexIncomplete(f"the index files in {directory} don't match (matrix {index.matrix.shape}, "
+                              f"{len(index.doc_ids):,} doc ids, {len(stems):,} stems): run `studyapp vectors --force`")
+    return index
 
 
 @dataclass

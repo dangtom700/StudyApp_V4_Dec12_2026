@@ -31,6 +31,8 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
+from studyapp.ingest.identity import clean_title
+
 STAGE = "meta"
 ABSTRACT_MAX = 3000
 MAX_KEYWORDS = 15
@@ -205,7 +207,11 @@ def _keywords(text: str) -> list[str]:
     return out[:MAX_KEYWORDS]
 
 
-def parse_first_page(text: str, doi: str | None = None, title: str | None = None) -> ArticleMeta:
+def parse_first_page(text: str, doi: str | None = None, name: str | None = None) -> ArticleMeta:
+    """name: the download name (`Title-cut-at-50-chars_2021_Journal`), whose
+    year is the last resort. Not documents.title: that can be the full title
+    (`studyapp titles`), and a year in a title ("... GLOBOCAN 2022") is not
+    the article's."""
     meta = ArticleMeta()
     meta.journal = _journal(text)
     doi_m = _ELSEVIER_DOI_RE.match((doi or "").lower())
@@ -219,7 +225,7 @@ def parse_first_page(text: str, doi: str | None = None, title: str | None = None
     # Year: the DOI's (Elsevier assigns it at acceptance), else the citation
     # line's, else acceptance or receipt, else one in the download name.
     cite = _CITATION_LINE_RE.search(text)
-    title_year = _YEAR_RE.search(title or "")
+    title_year = _YEAR_RE.search(name or "")
     for candidate in (doi_m and doi_m.group(2), cite and cite.group(2),
                       meta.accepted and meta.accepted[:4], meta.received and meta.received[:4],
                       title_year and title_year.group(1)):
@@ -266,20 +272,23 @@ def write_meta(conn: sqlite3.Connection, doc_id: str, meta: ArticleMeta) -> None
 def enrich_meta(conn: sqlite3.Connection, *, force: bool = False, progress=None) -> MetaResult:
     """Parse every article whose text changed since it was last parsed."""
     result = MetaResult()
+    names: dict[str, str] = {}
+    for doc_id, name in conn.execute("SELECT doc_id, name FROM file_names ORDER BY doc_id, source = 'articles' DESC, seq"):
+        names.setdefault(doc_id, clean_title(name))
     rows = conn.execute(
-        "SELECT d.doc_id, d.doi, d.title, t.text_sha256, s.text_sha256 FROM documents d "
+        "SELECT d.doc_id, d.doi, t.text_sha256, s.text_sha256 FROM documents d "
         "JOIN doc_text t USING (doc_id) "
         "LEFT JOIN stage_state s ON s.doc_id = d.doc_id AND s.stage = ? "
         "WHERE d.kind = 'article' AND d.text_status = 'ok' ORDER BY d.doc_id", (STAGE,)
     ).fetchall()
     todo = []
-    for doc_id, doi, title, sha, done_sha in rows:
+    for doc_id, doi, sha, done_sha in rows:
         if not force and sha == done_sha:
             result.unchanged += 1
         else:
-            todo.append((doc_id, doi, title, sha))
-    for i, (doc_id, doi, title, sha) in enumerate(todo, 1):
-        meta = parse_first_page(_first_page(conn, doc_id), doi, title)
+            todo.append((doc_id, doi, sha))
+    for i, (doc_id, doi, sha) in enumerate(todo, 1):
+        meta = parse_first_page(_first_page(conn, doc_id), doi, names.get(doc_id))
         write_meta(conn, doc_id, meta)
         conn.execute("INSERT INTO stage_state(doc_id, stage, text_sha256) VALUES (?,?,?) "
                      "ON CONFLICT(doc_id, stage) DO UPDATE SET text_sha256 = excluded.text_sha256",

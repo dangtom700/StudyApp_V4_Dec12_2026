@@ -1,8 +1,9 @@
 """M2: concept profiles, definitions and the Wikipedia fallback (`studyapp define`).
 
 1. Profiles of the active article concepts (vocab/profiles.py).
-2. V2's wiki_topics: merged into an article concept by label or profile, or
-   kept as source='wikipedia' concepts with their own profiles (wikipedia.py).
+2. V2's Wikipedia topics (table wiki_topics, imported from legacy/wiki_topics):
+   merged into an article concept by label or profile, or kept as
+   source='wikipedia' concepts with their own profiles (wikipedia.py).
    All profiles are saved next to the index (concept_profiles.npz).
 3. Definitions mined from every page of every document (definitions.py).
 4. For active article concepts still without a definition: the Wikipedia
@@ -11,8 +12,8 @@
    Wikipedia.
 
 Mined and Wikipedia definitions are replaced on every run; 'manual' ones are
-the owner's and are never touched. Skipped when the vocabulary, the index and
-DEFINITIONS_VERSION are unchanged (fingerprint 'definitions').
+the owner's and are never touched. Skipped when the vocabulary, the index, the
+topics and DEFINITIONS_VERSION are unchanged (fingerprint 'definitions').
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ from studyapp.use.query import load_index
 from studyapp.vocab.definitions import best, load_labels, scan_library, score_candidates
 from studyapp.vocab.normalize import label_key
 from studyapp.vocab.profiles import add_rows, build_profiles, save_profiles
-from studyapp.vocab.wikipedia import Client, lead_definitions, load_topics, match_topics
+from studyapp.vocab.wikipedia import Client, import_topics, lead_definitions, load_topics, match_topics, topics_digest
 
 STAGE = "definitions"
 DEFINITIONS_VERSION = 3
@@ -54,9 +55,29 @@ class DefineResult:
     primary: Counter = field(default_factory=Counter)
 
 
+class NoTopics(RuntimeError):
+    """No Wikipedia topics to build from, yet Wikipedia concepts exist: going on
+    would delete them all, with their tags."""
+
+
 def _fingerprint(conn: sqlite3.Connection, wiki: bool) -> str:
     return (f"v{DEFINITIONS_VERSION}/{db.get_fingerprint(conn, 'vocab')}/{db.get_fingerprint(conn, 'vectors')}"
-            f"/{'wiki' if wiki else 'offline'}")
+            f"/{'wiki' if wiki else 'offline'}/topics:{topics_digest(conn)}")
+
+
+def adopt_topics(conn: sqlite3.Connection) -> bool:
+    """After the first import of the topics into wiki_topics: a fingerprint
+    recorded before the topics were part of it is brought up to date, since
+    the run that recorded it read these same files (legacy/wiki_topics).
+    Saves a ~25 min rerun that would change nothing. True if it was updated."""
+    done = db.get_fingerprint(conn, STAGE)
+    if not done or "/topics:" in done:
+        return False
+    for wiki in (True, False):
+        if done == _fingerprint(conn, wiki).rsplit("/topics:", 1)[0]:
+            db.set_fingerprint(conn, STAGE, _fingerprint(conn, wiki))
+            return True
+    return False                 # stale anyway: the next `define` rebuilds
 
 
 def profiles_current(conn: sqlite3.Connection) -> bool:
@@ -90,7 +111,17 @@ def _row(vec: dict, n: int) -> sp.csr_matrix:
 def build_definitions(conn: sqlite3.Connection, db_path: Path, index_dir: Path, topics_dir: Path | None, *,
                       wiki: bool = True, force: bool = False, jobs: int = 4, client: Client | None = None,
                       progress=None, log=print) -> DefineResult:
+    """topics_dir, optional: V2's topic files, imported into wiki_topics first
+    (additive). The topics are then read from the database, so the folder may
+    be gone."""
     result = DefineResult()
+    if topics_dir is not None and import_topics(conn, topics_dir):
+        conn.commit()
+    if not conn.execute("SELECT 1 FROM wiki_topics LIMIT 1").fetchone():
+        n = conn.execute("SELECT count(*) FROM concepts WHERE source = 'wikipedia'").fetchone()[0]
+        if n:
+            raise NoTopics(f"no Wikipedia topics in the database, but {n:,} Wikipedia concepts: rebuilding would "
+                           f"delete them and their tags. Run `studyapp import-legacy` (legacy/wiki_topics) first.")
     fingerprint = _fingerprint(conn, wiki)
     if not force and db.get_fingerprint(conn, STAGE) == fingerprint:
         return DefineResult(skipped=True)
@@ -105,7 +136,7 @@ def build_definitions(conn: sqlite3.Connection, db_path: Path, index_dir: Path, 
     log(f"profiles: {len(profiles.concept_ids)} concepts")
 
     # 2. V2's topics
-    topics = load_topics(topics_dir, index) if topics_dir and topics_dir.is_dir() else []
+    topics = load_topics(conn, index)
     match_topics(topics, profiles, article_labels)
     leftovers = [t for t in topics if t.merged_into is None]
     result.topics = len(topics)
@@ -138,12 +169,12 @@ def build_definitions(conn: sqlite3.Connection, db_path: Path, index_dir: Path, 
         keep_titles = {t.title for t in leftovers}
         conn.executemany("DELETE FROM concepts WHERE concept_id = ?",
                          [(cid,) for pref, (cid, _) in old.items() if pref not in keep_titles])
-        next_id = (conn.execute("SELECT max(concept_id) FROM concepts").fetchone()[0] or 0) + 1
+        fresh = iter(db.new_concept_ids(conn, sum(t.title not in old for t in leftovers)))   # never reused
         wiki_ids: dict[str, int] = {}
         for t in leftovers:
             cid, status = old.get(t.title, (None, "active"))
             if cid is None:
-                cid, next_id = next_id, next_id + 1
+                cid = next(fresh)
             wiki_ids[t.title] = cid
             conn.execute("INSERT INTO concepts(concept_id, pref_label, source, support, status) "
                          "VALUES (?, ?, 'wikipedia', 0, ?) ON CONFLICT(concept_id) DO UPDATE SET "

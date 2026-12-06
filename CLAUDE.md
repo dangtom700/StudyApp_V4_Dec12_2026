@@ -4,7 +4,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-05)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 187 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 192 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
 
 | Stage | Module | State |
 |---|---|---|
@@ -62,6 +62,7 @@ V4 runs on its own. Everything it needed from them:
 - [x] Name maps imported into the `file_names` table.
 - [x] Tokenizer parity frozen as golden output.
 - [x] Books finished with 0 failures; `ingest fallback` done. V2 and V3 deleted; `config.Paths` resolves everything to `legacy/` (only `v3_db` is gone, used by the finished `ingest fallback`).
+- [x] `studyapp import-legacy` (2026-12-05): the compression ledgers (13,994 rows) and the 2,025 Wikipedia topics are in the DB (`compression_log`, `wiki_topics`). Nothing in `legacy/` is read any more except the fuel-cell TSV (`eval --books`). The 44 fallback book texts in `legacy/v2_raw_text` exist only in the DB once deleted (back it up).
 
 ## Workflow for new downloads
 
@@ -97,6 +98,7 @@ studyapp search WORDS... [--concept C] [--kind K] [--year-from Y] [--year-to Y] 
 studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons
 studyapp meta <hash|prefix|DOI> [--status unread|reading|read] [--rating 1-5] [--note TEXT]   # owner data, never rebuilt
 studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   # Obsidian vault (default <STUDYAPP_ROOT>/notes)
+studyapp import-legacy                      # legacy/ -> DB: compression ledgers, Wikipedia topics (done once)
 studyapp stats
 ```
 
@@ -122,12 +124,13 @@ pytest                                # `sources` tests use the real data and sk
 - V2/V3 databases are opened read-only (`db.connect_readonly`); V4 never writes to them.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v11.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v12.
 - Stages whose output refers to chunk ids (`fts`, `tags`) mark each document with `db.chunk_key` (text hash + `ingested_at`): re-extraction renumbers chunks even when the text is unchanged.
 - Export notes are matched by the `doc_id` / `concept_id` in their frontmatter, so a renamed note moves with the owner's text.
 - A stage fingerprints every input it reads (e.g. `tag`: vocab + vectors fingerprints + a digest of the profiles + its parameters), not only its parent's fingerprint. Files outside the DB that hold concept ids (`data/vectors/concept_profiles.npz`) are checked against `concepts` when loaded.
 - Owner data (`tag_review`, a concept's `rejected` status, `manual` definitions) is never rewritten by a rebuild, and is applied when reading, so it takes effect without a rebuild.
-- Concept ids are stable across `vocab` rebuilds (an id follows the old concept sharing most labels); an owner's `rejected` status is kept; only `source='article'` concepts are rebuilt. `tag_review` refers to ids, so never renumber concepts.
+- Concept ids are stable across `vocab` rebuilds (an id follows the old concept sharing most labels); an owner's `rejected` status is kept; only `source='article'` concepts are rebuilt. `tag_review` refers to ids, so never renumber concepts. New ids come from `db.new_concept_ids` (a high-water mark in `build_state`), so a deleted concept's id is never reused.
+- A stage reads its inputs from the DB, not from folders that can be deleted (`define` reads `wiki_topics`, not `legacy/wiki_topics`), and refuses to rebuild from an empty input that would delete owner-visible rows.
 - Per-document derived stages (`enrich`) record the `doc_text` hash they processed in `stage_state`; citations resolve to library documents at query time by `lower(doi)`, so nothing is re-parsed when a cited paper is added.
 - Bump `EXTRACT_VERSION` (`ingest/pdf.py`) or `INDEX_VERSION` (`corpus/vectors.py`) when extraction or weighting changes.
 - Only `STUDYAPP_ROOT` in `.env` is absolute. Paths stored in the DB are relative to it.

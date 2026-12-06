@@ -68,11 +68,8 @@ def _assign_ids(conn: sqlite3.Connection, vocab: Vocabulary) -> tuple[list[int],
         if ids[i] is None and old not in taken:
             ids[i] = old
             taken.add(old)
-    next_id = (conn.execute("SELECT max(concept_id) FROM concepts").fetchone()[0] or 0) + 1
-    for i in range(len(ids)):
-        if ids[i] is None:
-            ids[i] = next_id
-            next_id += 1
+    fresh = iter(db.new_concept_ids(conn, ids.count(None)))   # never a deleted concept's id
+    ids = [i if i is not None else next(fresh) for i in ids]
     return ids, len(taken)
 
 

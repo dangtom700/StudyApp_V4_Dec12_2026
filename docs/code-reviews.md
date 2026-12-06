@@ -4,6 +4,29 @@ Findings from code reviews, what each one would have broken, and how it was reso
 Newest first. Severity: **important** = a bug introduced by the reviewed change;
 **pre-existing** = already there; **nit** = minor.
 
+## 2026-12-05 (2): M0/M1 layer and legacy dependencies, before the legacy cleanup
+
+Reviewed for the first time: config, ingest (pdf, bootstrap, names, article_meta), prep (dedupe,
+compress, hashing, fingerprint), corpus (vectors, citations, chunk), query, passages, M1 vocab,
+CLI; everything reading `legacy/` first. Findings 1–4 and suggestion 1 were fixed the same day,
+then `studyapp import-legacy` ran on the live DB. Tests: 192 passed. Schema v12.
+
+| # | Severity | Where | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | important | `vocab/define.py` | `define` re-read `legacy/wiki_topics` on every run; with the folder gone it loaded no topics and deleted every Wikipedia concept: 1,961 concepts, 57,762 document and 817,783 chunk tags. The fingerprint didn't cover the topics, so this would have happened silently on the next `define` after any `add`. | Topics live in the `wiki_topics` table (v12), imported once from the folder (additively). Their digest is part of the fingerprint; `adopt_topics` updated the stored one, since the last run read the same files (no 25 min rerun). With no topics while Wikipedia concepts exist, `define` refuses (`NoTopics`). |
+| 2 | pre-existing | `prep/compress.py` | The V2/V3 compression ledgers were imported only inside `compress`, which had never run under V4: `compression_log` was empty. Deleting `legacy/ledgers` would have let `compress --library` compress ~4,800 books and 9,158 articles a second time (permanent image loss). | `studyapp import-legacy` imported 13,994 rows. A dry run now skips all 9,158 articles and 4,248 books. |
+| 3 | pre-existing | `vocab/build.py`, `vocab/define.py` | New concept ids were `max(concept_id) + 1`, so a deleted top id was handed out again. `tag_review` has no FK, and vault notes follow `concept_id`: verdicts and the owner's notes would attach to a different concept. Wikipedia concepts hold the top 1,966 ids, so finding 1 would have freed them all. | `db.new_concept_ids`: a high-water mark in `build_state` (`concept_id_high`, set to 29,266 by v12). |
+| 4 | important | `ingest/article_meta.py` | The last year fallback read `documents.title`, which became the full title (`studyapp titles`). A re-parse would have dropped the year of 114 articles and changed one to a year in its title ("…GLOBOCAN 2022"). | The year comes from the download name (`file_names`). Re-parse check on real data: 0 lost, 0 changed. |
+| S1 | nit | `corpus/vectors.py`, `use/query.py` | The index files were written in place, before the matrix's atomic replace: an interruption left new stems/doc ids next to the old matrix, and `load_index` would attribute scores to the wrong documents. | All files go to temporary names, then are swapped in while a `.building` marker exists. `load_index` (and `tag`) refuse the directory while it exists, and check that the shapes agree. |
+
+**Open (found while verifying #2):** 236 books whose last log entry is `compressed` are now
+smaller than the logged output (compressed again after V2 logged them). The skip rule needs an
+exact size match, so `compress --library` would compress them once more. Suggested: for
+hash-named files, skip any file with a `compressed` entry under its name.
+
+**Lesson:** before deleting a folder, find every reader of it, including stages that rebuild
+rows *from* it: an absent input looks exactly like "everything was removed".
+
 ## 2026-12-05: M4 search, concept pages, recommendations, Obsidian export; article titles
 
 Reviewed: commit 5890f43 (M4) plus the uncommitted changes (FTS search filters, full article titles,

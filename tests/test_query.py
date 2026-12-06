@@ -75,6 +75,23 @@ def test_index_rows_are_unit_vectors_and_rebuild_is_skipped(corpus):
     assert not build_index(conn, out).skipped
 
 
+def test_an_interrupted_or_mixed_index_is_refused(corpus):
+    import json
+
+    from studyapp.use.query import BUILDING, IndexIncomplete
+    conn, out = corpus
+    (out / BUILDING).touch()                                     # a build stopped halfway through the swap
+    with pytest.raises(IndexIncomplete):
+        load_index(out)
+    assert not build_index(conn, out).skipped                    # same fingerprint, still rebuilt
+    assert not (out / BUILDING).exists() and load_index(out)
+    ids = json.loads((out / "doc_ids.json").read_text(encoding="utf-8"))
+    (out / "doc_ids.json").write_text(json.dumps(ids[:-1]), encoding="utf-8")   # files from different builds
+    with pytest.raises(IndexIncomplete):
+        load_index(out)
+    assert not list(out.glob("*.tmp"))
+
+
 def test_truncated_rows_keep_their_full_norm(corpus, monkeypatch):
     conn, out = corpus
     monkeypatch.setattr(vectors, "DOC_MAX_TERMS", 2)

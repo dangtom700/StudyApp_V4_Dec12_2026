@@ -103,6 +103,15 @@ def test_hash_renames_records_names_and_rekeys_compression_log(v4, source_paths,
     assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "Fresh Paper_2026"
 
 
+def test_concept_ids_are_never_reused(v4):
+    from studyapp import db
+    assert db.new_concept_ids(v4, 2) == [1, 2]
+    v4.executemany("INSERT INTO concepts VALUES (?, 'x', 'article', 1, 'active')", [(1,), (2,)])
+    v4.execute("DELETE FROM concepts WHERE concept_id = 2")       # the top id goes...
+    assert db.new_concept_ids(v4, 1) == [3]                       # ...and is not handed out again
+    assert db.new_concept_ids(v4, 0) == []
+
+
 def test_legacy_compression_logs_import_once(v4, source_paths, tmp_path):
     legacy = tmp_path / "legacy"
     (legacy / "ledgers").mkdir(parents=True)
