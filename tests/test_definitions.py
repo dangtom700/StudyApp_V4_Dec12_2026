@@ -203,11 +203,16 @@ def test_build_definitions_end_to_end(v4, source_paths, tmp_path):
     assert v4.execute("SELECT count(*) FROM concepts WHERE source = 'wikipedia'").fetchone()[0] == 1
 
 
-def test_profiles_stand_alone_and_define_follows_them(v4, source_paths, tmp_path):
+def test_profiles_stand_alone_and_define_follows_them(v4, source_paths, tmp_path, monkeypatch):
     """`profiles` is what `tag` needs; `define` reruns only when the profiles
-    (vocabulary, index, topics) changed, and brings them up to date itself."""
+    (vocabulary, index, topics) changed, and brings them up to date itself,
+    building the article profiles once per run either way (~3 min each)."""
     from studyapp import db
+    from studyapp.vocab import define
     from studyapp.vocab.define import STAGE, profiles_current
+    builds = []
+    real_build = define.build_profiles
+    monkeypatch.setattr(define, "build_profiles", lambda *a, **k: builds.append(1) or real_build(*a, **k))
     for i, doc in enumerate("abc"):
         _doc(v4, doc * 64, "article", ["Model predictive control", "Fuel cell"], [FILLER, MPC_DEF])
     v4.commit()
@@ -224,15 +229,19 @@ def test_profiles_stand_alone_and_define_follows_them(v4, source_paths, tmp_path
     assert not build_concept_profiles(v4, index_dir, log=lambda *a: None).skipped
     assert profiles_current(v4) and db.get_fingerprint(v4, STAGE) is None   # tag may run; no definitions yet
     assert build_concept_profiles(v4, index_dir).skipped
+    builds.clear()
     r = build_definitions(v4, source_paths.db, index_dir, wiki=False, jobs=1, log=lambda *a: None)
     assert r.profiles.skipped and not r.skipped                               # profiles reused, not rebuilt
+    assert len(builds) == 1                                                   # define's own article side
     assert build_definitions(v4, source_paths.db, index_dir, wiki=False, jobs=1).skipped
 
     (topics / "fuel_cell.txt").write_text("Edited.", encoding="utf-8")       # an edited topic...
     assert wikipedia.import_topics(v4, topics) == 1
     assert not profiles_current(v4)                                          # ...makes the profiles stale
+    builds.clear()
     r = build_definitions(v4, source_paths.db, index_dir, wiki=False, jobs=1, log=lambda *a: None)
     assert not r.profiles.skipped and not r.skipped and profiles_current(v4)
+    assert len(builds) == 1                                                   # the profiles stage's, reused
 
 
 def test_redirected_and_list_pages_are_not_definitions():

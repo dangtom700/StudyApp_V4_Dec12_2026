@@ -1,6 +1,6 @@
 """M2, in two stages.
 
-`studyapp profiles` (seconds):
+`studyapp profiles` (~3 min on the library):
 1. Profiles of the active article concepts (vocab/profiles.py).
 2. V2's Wikipedia topics (table wiki_topics): merged into an article concept
    by label or profile, or kept as source='wikipedia' concepts with their own
@@ -99,22 +99,24 @@ def _check_topics(conn: sqlite3.Connection) -> None:
 
 @dataclass
 class _ArticleSide:
+    index: Index
     profiles: Profiles                  # article concepts only
     active: dict[int, str]              # active article concept -> pref label
-    labels: dict[str, int]              # every label -> concept
     topics: list[Topic]                 # matched against the article concepts
 
 
-def _article_side(conn: sqlite3.Connection, index: Index) -> _ArticleSide:
+def _article_side(conn: sqlite3.Connection, index_dir: Path) -> _ArticleSide:
     """Deterministic from the vocabulary, the index and the topics, so `define`
-    recomputes it rather than storing the topic matches."""
+    recomputes it rather than storing the topic matches (~3 min on the library:
+    the profiles and the topic weights). Reads no Wikipedia concept, so the
+    profiles stage writing those doesn't make it stale."""
+    index = load_index(index_dir)
     profiles = build_profiles(conn, index)
     active = dict(conn.execute("SELECT concept_id, pref_label FROM concepts "
                                "WHERE status = 'active' AND source = 'article'"))
-    labels = load_labels(conn)
     topics = load_topics(conn, index)
-    match_topics(topics, profiles, {k: c for k, c in labels.items() if c in active})
-    return _ArticleSide(profiles, active, labels, topics)
+    match_topics(topics, profiles, {k: c for k, c in load_labels(conn).items() if c in active})
+    return _ArticleSide(index, profiles, active, topics)
 
 
 def _row(vec: dict, n: int) -> sp.csr_matrix:
@@ -128,12 +130,19 @@ def build_concept_profiles(conn: sqlite3.Connection, index_dir: Path, *, force: 
     """Stage `profiles`: article and Wikipedia concept profiles, and the
     Wikipedia concepts themselves (their ids follow their title; a rejected one
     stays rejected; ids are never reused)."""
+    return _update_profiles(conn, index_dir, force=force, log=log)[0]
+
+
+def _update_profiles(conn: sqlite3.Connection, index_dir: Path, *, force: bool,
+                     log) -> tuple[ProfilesResult, _ArticleSide | None]:
+    """build_concept_profiles, also returning the article side it built (None
+    when skipped), so that `define` need not build it a second time."""
     _check_topics(conn)
     fingerprint = _profiles_fingerprint(conn)
     if not force and db.get_fingerprint(conn, PROFILES_STAGE) == fingerprint:
-        return ProfilesResult(skipped=True)
-    index = load_index(index_dir)
-    side = _article_side(conn, index)
+        return ProfilesResult(skipped=True), None
+    side = _article_side(conn, index_dir)
+    index = side.index
     leftovers = [t for t in side.topics if t.merged_into is None]
     log(f"profiles: {len(side.profiles.concept_ids)} article concepts")
 
@@ -165,7 +174,7 @@ def build_concept_profiles(conn: sqlite3.Connection, index_dir: Path, *, force: 
         db.set_fingerprint(conn, PROFILES_STAGE, fingerprint)
     return ProfilesResult(False, len(side.profiles.concept_ids), len(side.topics),
                           sum(t.how == "label" for t in side.topics), sum(t.how == "profile" for t in side.topics),
-                          len(leftovers))
+                          len(leftovers)), side
 
 
 def _spellings(conn: sqlite3.Connection) -> dict[int, str]:
@@ -189,15 +198,15 @@ def build_definitions(conn: sqlite3.Connection, db_path: Path, index_dir: Path, 
                       progress=None, log=print) -> DefineResult:
     """Stage `define`; brings the profiles up to date first (force redoes only
     the definitions)."""
-    prof = build_concept_profiles(conn, index_dir, log=log)
+    prof, side = _update_profiles(conn, index_dir, force=False, log=log)
     fingerprint = _fingerprint(conn, wiki)
     if not force and db.get_fingerprint(conn, STAGE) == fingerprint:
         return DefineResult(skipped=True, profiles=prof)
 
     result = DefineResult(profiles=prof)
-    index = load_index(index_dir)
-    side = _article_side(conn, index)
-    profiles, active, labels, topics = side.profiles, side.active, side.labels, side.topics
+    side = side or _article_side(conn, index_dir)       # reused when the profiles were just rebuilt
+    index, profiles, active, topics = side.index, side.profiles, side.active, side.topics
+    labels = load_labels(conn)          # read now: the profiles stage has just rewritten the Wikipedia labels
     result.active = len(active)
     wiki_ids = dict(conn.execute("SELECT pref_label, concept_id FROM concepts WHERE source = 'wikipedia'"))
     leftovers = [t for t in topics if t.merged_into is None and t.title in wiki_ids]

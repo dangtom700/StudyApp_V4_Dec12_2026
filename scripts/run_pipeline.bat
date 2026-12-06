@@ -5,7 +5,7 @@ rem  switched on. Every stage is incremental (it skips work whose inputs have
 rem  not changed), so a full run on an unchanged library takes a few minutes.
 rem
 rem  Typical costs when there IS work: new articles change the keywords, so
-rem  vocab rebuilds, profiles follow (seconds), tag retags the library
+rem  vocab rebuilds, profiles follow (~3 min), tag retags the library
 rem  (~21 min) and define rescans every page (~25 min). New books alone: the
 rem  same without vocab. define runs after tag and fts: nothing but the
 rem  concept pages (export) needs it, so `-define` gives a quicker run whose
@@ -28,7 +28,7 @@ rem ---- stage defaults: 1 = run, 0 = skip -------------------------------------
 set "RUN_ARTICLES=1"   & rem add articles: new downloads in ..\articles - dedupe, compress, hash, ingest, enrich, vectors
 set "RUN_BOOKS=1"      & rem add books: the same for ..\books (skipped with a warning if the book drive is missing)
 set "RUN_VOCAB=1"      & rem M1 concepts from article keywords
-set "RUN_PROFILES=1"   & rem M2 concept profiles + Wikipedia concepts (seconds; what tag needs)
+set "RUN_PROFILES=1"   & rem M2 concept profiles + Wikipedia concepts (~3 min; what tag needs)
 set "RUN_TAG=1"        & rem M3 concept tags per chunk and document
 set "RUN_FTS=1"        & rem M4 full-text search index
 set "RUN_DEFINE=1"     & rem M2 mined definitions + Wikipedia leads (~25 min when the profiles changed)
@@ -299,7 +299,7 @@ echo Stages, in run order (default in brackets; edit the RUN_ lines at the top t
 echo   articles   [%RUN_ARTICLES%]  add articles: new downloads in ..\articles, dedupe to vectors
 echo   books      [%RUN_BOOKS%]  add books: new downloads in ..\books; needs the book drive
 echo   vocab      [%RUN_VOCAB%]  M1 concepts from article keywords
-echo   profiles   [%RUN_PROFILES%]  M2 concept profiles, seconds; what tag needs
+echo   profiles   [%RUN_PROFILES%]  M2 concept profiles, ~3 min; what tag needs
 echo   tag        [%RUN_TAG%]  M3 concept tags, ~21 min when inputs changed
 echo   fts        [%RUN_FTS%]  M4 full-text search index
 echo   define     [%RUN_DEFINE%]  M2 definitions for concept pages, ~25 min when the profiles changed

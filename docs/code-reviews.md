@@ -4,6 +4,37 @@ Findings from code reviews, what each one would have broken, and how it was reso
 Newest first. Severity: **important** = a bug introduced by the reviewed change;
 **pre-existing** = already there; **nit** = minor.
 
+## 2026-12-06: `profiles` / `define` split, sketches with the fingerprints (commit 148d3e7)
+
+Reviewed: commit 148d3e7 (`define` split into `profiles` + `define`, dedupe sketches built in
+`update_fingerprints`, row-order-free `profiles.digest`). No bugs found. Checked on the live DB,
+read-only, while the pipeline ran:
+- **No retag from the new digest formula.** The saved profiles are not in concept-id order, so
+  the old and new digests differ (`35e939f8…` vs `4cba8166…`). The per-document `tags`
+  fingerprints already carry the new one.
+- **The `DEFINITIONS_VERSION` bump costs nothing.** The stored `definitions` fingerprint had an
+  old vocab hash, so `define` was due anyway.
+- **Short-text documents aren't redone every run.** `pack([])` is `b''`, not NULL, so they leave
+  `update_fingerprints`' todo list.
+- **`profiles` is dispatched correctly.** `+profiles` and `--force profiles` go through the
+  generic `STAGES` loop.
+
+Fixed the same day: #1 and #3. Tests: 191 passed. The pipeline running during the review ran
+`define` on the #1 code (profiles current, so the article side was built once, as before):
+1,696/2,350 active concepts with a mined definition (72.2%), 77.1% with any.
+
+| # | Severity | Where | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | nit | `vocab/define.py` | When the profiles were stale, `define` built the article side twice: once in `build_concept_profiles`, then again itself (index, article profiles, topic weights, `match_topics`). That is 3 min 6 s on the library, on every `define` after an `add`. | `_update_profiles` returns the article side it built and `define` reuses it. `labels` is *not* reused: `load_labels` includes the Wikipedia concepts' labels, which the profiles stage has just rewritten, so `define` reads them afterwards. A test counts `build_profiles` calls: one per `define`, profiles current or stale (the old code made two). |
+| 2 | nit | `index/tagger.py`, `cmd_tag` | `define` brings stale profiles up to date itself; `tag` refuses with `StaleProfiles`. With `-profiles +tag` after an `add`, the pipeline stops at `tag`. | Open: owner's call (run `profiles` from `cmd_tag`, or keep refusing). |
+| 3 | nit | docs, CLI help, `run_pipeline.bat` | `profiles` was described as taking "seconds" (CLAUDE.md: ~1.5 min). Measured on the library: 3 min 6 s. | `~3 min` in `define.py`, `cli.py` and CLAUDE.md, and in `run_pipeline.bat` (lines 8, 31, 302) once the pipeline had finished: it was running during the review, and cmd.exe reads a batch file as it goes, so editing it mid-run can execute garbage. |
+| 4 | nit | `cli.py` `_run_dedupe`, `prep/dedupe.py` | `update_fingerprints` runs three times per dedupe (CLI, then dedupe lines 155 and 181). The repeats are cheap (`text_sha256` comes before `text` in `doc_text`). Separately, dedupe's docstring says "dry_run changes nothing", but fingerprints (a cache) are written in a dry run; that was already so. | Left as is. |
+| 5 | nit | `tests/test_cli.py` | No test covers `cmd_profiles` or `_m2_inputs`' "no concepts yet" path. | Open. |
+
+**Lesson:** a hash formula whose output is stored (here in 18k `stage_state` rows) changes like
+a schema: check the stored values before assuming the change is free. And when reusing a
+computation across a write, check which of its inputs that write touches.
+
 ## 2026-12-05 (2): M0/M1 layer and legacy dependencies, before the legacy cleanup
 
 Reviewed for the first time: config, ingest (pdf, bootstrap, names, article_meta), prep (dedupe,

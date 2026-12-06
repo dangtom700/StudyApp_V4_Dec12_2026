@@ -7,7 +7,7 @@
     studyapp vectors           tokenize new/changed documents, rebuild the TF-IDF index
     studyapp enrich            article metadata (journal, year, abstract, keywords) + citations
     studyapp vocab             M1 concepts from article keywords
-    studyapp profiles          M2 concept profiles + Wikipedia concepts (seconds; all `tag` needs)
+    studyapp profiles          M2 concept profiles + Wikipedia concepts (~3 min; all `tag` needs)
     studyapp define            M2 mined definitions + Wikipedia leads (~25 min; runs profiles first)
     studyapp tag               M3 concept tags per chunk and document
     studyapp query [FILE]      rank books and articles against a prompt (default: PROMPT.txt)
@@ -915,7 +915,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true", help="rebuild even if the inputs are unchanged")
     p.set_defaults(func=cmd_vocab)
 
-    p = sub.add_parser("profiles", help="concept profiles and Wikipedia concepts, what `tag` needs (M2, seconds)")
+    p = sub.add_parser("profiles", help="concept profiles and Wikipedia concepts, what `tag` needs (M2, ~3 min)")
     p.add_argument("--force", action="store_true", help="rebuild even if the vocabulary, index and topics are unchanged")
     p.set_defaults(func=cmd_profiles)
 
