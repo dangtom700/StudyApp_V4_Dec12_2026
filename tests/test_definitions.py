@@ -276,3 +276,43 @@ def test_scan_order_does_not_depend_on_workers(v4, source_paths):
     one = scan_library(source_paths.db, labels, docs, jobs=1, batch=1)
     two = scan_library(source_paths.db, labels, docs, jobs=2, batch=1)
     assert one == two and [r[2] for r in one] == [d for d in docs for _ in range(2)]
+
+
+class _Resp:
+    """A response whose body read fails (or succeeds) as given."""
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome
+
+
+def test_wikipedia_client_survives_failures_while_reading(monkeypatch):
+    """Errors raised while the body is read are not URLError: they escaped the
+    client and would have thrown away define's whole page scan."""
+    import http.client
+    import urllib.error
+    slept = []
+    monkeypatch.setattr(wikipedia.time, "sleep", slept.append)
+    failures = [ConnectionResetError(10054, "reset by peer"), http.client.IncompleteRead(b"{", 100),
+                UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), TimeoutError("read timed out")]
+    for exc in failures:                                    # always failing: None after every attempt
+        client = wikipedia.Client(min_interval=0.0, opener=lambda req, timeout, e=exc: _Resp(e))
+        assert client.get({"action": "query"}) is None and client.requests == wikipedia.MAX_ATTEMPTS
+    outcomes = iter([ConnectionResetError(10054, "reset"), b'{"ok": 1}'])   # failing once: retried
+    client = wikipedia.Client(min_interval=0.0, opener=lambda req, timeout: _Resp(next(outcomes)))
+    assert client.get({"action": "query"}) == {"ok": 1} and client.requests == 2
+
+    slept.clear()                                           # a huge Retry-After is capped
+    def throttled(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "86400"}, None)
+    assert wikipedia.Client(min_interval=0.0, opener=throttled).get({"action": "query"}) is None
+    assert slept == [wikipedia.MAX_RETRY_AFTER] * (wikipedia.MAX_ATTEMPTS - 1)

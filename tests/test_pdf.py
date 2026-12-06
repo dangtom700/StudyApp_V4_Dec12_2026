@@ -198,3 +198,35 @@ def test_titles_refresh_when_names_or_cleanup_change(v4, source_paths, article):
     r = _ingest(v4, source_paths)                    # unchanged file: not re-extracted ...
     assert r.extracted == 0
     assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "Late Name"  # ... but retitled
+
+
+def _fake_extract(path, **_):
+    """Worker for the test below (top level: the pool's processes import it).
+    'crash*' dies the way a MuPDF segfault does; 'hang*' never returns."""
+    import time
+    from studyapp.ingest.pdf import Extracted
+    if path.stem.startswith("crash"):
+        os._exit(3)
+    if path.stem.startswith("hang"):
+        time.sleep(120)
+    return Extracted(path.stem, path, 0, 0, None, pages=[path.stem])
+
+
+def test_a_pdf_that_crashes_or_hangs_its_worker_fails_alone(tmp_path):
+    """Before, a crash stopped the stage (BrokenProcessPool) and a hang stalled
+    it forever; failures aren't stored, so every rerun hit the same file."""
+    import time
+    from studyapp.ingest.pdf import _extract_all
+    names = ["a", "b", "crash1", "c", "d", "e", "hang1", "f", "g"]
+    files = []
+    for n in names:
+        (tmp_path / f"{n}.pdf").write_bytes(b"%PDF-1.4")
+        files.append(tmp_path / f"{n}.pdf")
+    t0 = time.monotonic()
+    out = list(_extract_all(files, jobs=2, window=3, verify_hash=False, work=_fake_extract, timeout=4))
+    assert [r.path.stem for r in out] == names                              # input order kept
+    assert {r.path.stem: r.error for r in out if r.error} == {
+        "crash1": "the extractor crashed on this file (its worker process died)",
+        "hang1": "extraction timed out after 4 s"}
+    assert all(r.pages == [r.path.stem] for r in out if not r.error)       # the others all extracted
+    assert time.monotonic() - t0 < 60                                       # the hung worker was killed

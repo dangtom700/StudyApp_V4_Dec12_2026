@@ -869,6 +869,15 @@ def cmd_stats(args) -> int:
     return 0
 
 
+# Stages that write for minutes or move files: one at a time (studyapp/runlock.py).
+# Read-only commands and the owner's one-row writes (meta, review accept/reject)
+# stay usable while one runs; SQLite's busy timeout covers those.
+LOCKED_COMMANDS = frozenset({
+    "add", "dedupe", "compress", "hash", "ingest", "enrich", "vectors", "titles", "sweep",
+    "vocab", "profiles", "define", "tag", "eval", "fts", "export", "import-legacy",
+})
+
+
 def main(argv: list[str] | None = None) -> int:
     # Titles and reference text carry characters a Windows console code page
     # can't encode (zero-width spaces, Greek, CJK): replace them, don't crash.
@@ -1048,11 +1057,16 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_stats)
 
     args = parser.parse_args(argv)
+    from studyapp.runlock import Busy, stage_lock
     from studyapp.use.query import IndexIncomplete
     from studyapp.vocab.define import NoTopics
     try:
+        if args.command in LOCKED_COMMANDS:
+            words = sys.argv[1:] if argv is None else argv
+            with stage_lock(load_paths().db, " ".join(words)):
+                return args.func(args)
         return args.func(args)
-    except (IndexIncomplete, NoTopics) as e:     # the message says what to run
+    except (IndexIncomplete, NoTopics, Busy) as e:     # the message says what to do
         print(f"error: {e}", file=sys.stderr)
         return 1
 

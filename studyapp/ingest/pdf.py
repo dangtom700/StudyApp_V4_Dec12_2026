@@ -23,12 +23,13 @@ pages it spans.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import os
 import sqlite3
 import unicodedata
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
@@ -44,6 +45,7 @@ from studyapp.text import text_status
 EXTRACT_VERSION = 1   # bump when extraction or cleaning changes: forces re-extraction
 PAGE_SEP = "\f"       # form feed, the conventional page break; never occurs inside a page
 DEFAULT_BATCH = 100
+PDF_TIMEOUT = 600.0         # s per file; books average ~1 s. A file past this is reported failed, not waited on
 
 
 @dataclass
@@ -99,21 +101,100 @@ def extract_pdf(path: Path, verify_hash: bool = True) -> Extracted:
     return result
 
 
-def _extract_all(files: list[Path], jobs: int, window: int, verify_hash: bool) -> Iterator[Extracted]:
-    """Results in input order, with at most `window` files in flight."""
-    work = partial(extract_pdf, verify_hash=verify_hash)
+def _failed(path: Path, error: str) -> Extracted:
+    try:
+        st = path.stat()
+        size, mtime = st.st_size, st.st_mtime_ns
+    except OSError:
+        size, mtime = 0, 0
+    return Extracted(path.stem.lower(), path, size, mtime, None, error=error)
+
+
+def _kill(pool: ProcessPoolExecutor) -> None:
+    """Stop a pool whose worker hangs or died: shutdown() alone would wait for
+    a hung worker forever (Python 3.14 has kill_workers(); 3.12 does not)."""
+    for proc in list((getattr(pool, "_processes", None) or {}).values()):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _extract_all(files: list[Path], jobs: int, window: int, verify_hash: bool, *,
+                 work=None, timeout: float | None = None) -> Iterator[Extracted]:
+    """Results in input order, with at most `window` files in flight.
+
+    A file that kills its worker (a MuPDF crash, out of memory) or runs past
+    `timeout` comes back as a failed Extracted, and the run goes on: before,
+    the crash stopped the stage and a hang stalled it for good, and since
+    failures aren't stored, every rerun hit the same file again. After a
+    break, the files that were in flight are redone one at a time in a
+    single worker, which tells exactly which one is at fault; then a fresh
+    pool takes the rest. `work`: the per-file function (tests)."""
+    work = work or partial(extract_pdf, verify_hash=verify_hash)
+    timeout = timeout or PDF_TIMEOUT
     if jobs <= 1:
         yield from map(work, files)
         return
-    with ProcessPoolExecutor(max_workers=jobs) as pool:
-        it = iter(files)
-        pending = deque(pool.submit(work, f) for f in itertools.islice(it, max(window, jobs)))
-        while pending:
-            result = pending.popleft().result()
-            nxt = next(it, None)
-            if nxt is not None:
-                pending.append(pool.submit(work, nxt))
-            yield result
+    todo = deque(files)
+    while todo:
+        pool = ProcessPoolExecutor(max_workers=jobs)
+        pending: deque = deque()            # (path, future), in input order
+        hung = None                         # the file that ran past the timeout
+        try:
+            while todo and len(pending) < max(window, jobs):
+                f = todo.popleft()
+                pending.append((f, pool.submit(work, f)))
+            while pending:
+                # The head was submitted first, so it has had a worker at
+                # least this long: the wait never exceeds its running time.
+                try:
+                    result = pending[0][1].result(timeout=timeout)
+                except BrokenProcessPool:
+                    break
+                except FutureTimeout:
+                    hung = pending[0][0]
+                    break
+                pending.popleft()
+                if todo:
+                    f = todo.popleft()
+                    pending.append((f, pool.submit(work, f)))
+                yield result
+        finally:
+            if pending:
+                _kill(pool)
+            else:
+                pool.shutdown(wait=True, cancel_futures=True)
+        yield from _isolate(pending, work, timeout, hung)
+
+
+def _isolate(pending, work, timeout: float, hung: Path | None) -> Iterator[Extracted]:
+    """The files in flight when a pool broke, in order: results that were
+    already back are kept; the rest are run one at a time."""
+    single = None
+    try:
+        for f, fut in pending:
+            if fut.done() and not fut.cancelled() and fut.exception() is None:
+                yield fut.result()
+                continue
+            if f == hung:                   # already waited for once: not again
+                yield _failed(f, f"extraction timed out after {timeout:.0f} s")
+                continue
+            single = single or ProcessPoolExecutor(max_workers=1)
+            try:
+                yield single.submit(work, f).result(timeout=timeout)
+            except BrokenProcessPool:
+                yield _failed(f, "the extractor crashed on this file (its worker process died)")
+                _kill(single)
+                single = None
+            except FutureTimeout:
+                yield _failed(f, f"extraction timed out after {timeout:.0f} s")
+                _kill(single)
+                single = None
+    finally:
+        if single is not None:
+            single.shutdown(wait=True, cancel_futures=True)
 
 
 def _write(conn: sqlite3.Connection, ex: Extracted, meta: dict, now: str) -> None:

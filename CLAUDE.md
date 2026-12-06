@@ -29,7 +29,7 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | M4 Obsidian export | `use/export_obsidian.py` | **Done**: `<STUDYAPP_ROOT>/notes` (= `../notes`), 4,310 concept + 9,425 book + 9,597 article notes (2026-12-06, 12.5 min); 427k links, 0 broken, 0 orphans as of 2026-12-05. Relative markdown links, aliases in frontmatter, owner text below the marker kept, unchanged files not rewritten |
 | M5 (lazy re-extraction, ISBN, …) | | Not started |
 
-**Next, in this order** (stages that write must not overlap; see Gotchas):
+**Next, in this order** (stages that write can't overlap: the run lock refuses a second one; see Gotchas):
 1. Open `../notes` in Obsidian (M4's "done when": concept and book notes render with working links). Search ranking: documents rank by their best chunk; weighting the number of matching chunks would favour handbooks over a passing mention.
 2. `define` still rescans every page (16–25 min) whenever the profiles change, i.e. after every `add`. It no longer blocks `tag` (split 2026-12-06), and the pipeline runs it after `tag` and `fts`, so `-define` gives a quicker run. Caching candidates per document wouldn't help much: they depend on the labels, which change whenever `vocab` does.
 
@@ -140,8 +140,12 @@ pytest                                # `sources` tests use the real data and sk
 - No C++: sparse numpy/scipy products replace the old engines.
 - Process documents one at a time or in batches; never hold a corpus-wide dense matrix. The index keeps ≤2,000 stems per document.
 - Write stages commit per document, holding the write lock only while writing.
+- Long writing stages and the ones that move files (`cli.LOCKED_COMMANDS`) take a run lock, `<db>.lock` next to the DB (`studyapp/runlock.py`); the OS drops it when the process ends. Read-only commands and `meta` / `review accept|reject` don't take it, so they work during a run. A new command that writes for minutes or moves files belongs in `LOCKED_COMMANDS`.
 
 ## Gotchas
 
-- **Don't run two writing stages against the DB at once while an old-code ingest is running.** The book run started before per-document commits existed. It holds the write lock almost continuously, so another writer (including a schema migration on connect) starves and fails with "database is locked". Code written since commits per document, but still prefer running stages one after another.
+- **Only one writing stage runs at a time.** A second one (another pipeline, or a stage started by hand) exits at once with "another studyapp stage is running (pid …: studyapp …)". Before the lock (2026-12-06), two exports could move the same notes at once and two compress runs could delete each other's temporary files.
+- **A PDF that crashes or hangs the extractor fails alone**: reported as failed ("the extractor crashed on this file" / "timed out after 600 s", `PDF_TIMEOUT`) while the rest are extracted. Failures aren't stored, so the file is tried again on every `add` (a hang costs 10 min each time): remove or replace it.
+- **Wikipedia failures never stop `define`**: a request that never gets through counts as no page (leads come after the page scan, so an exception there lost it all). Retry-After is capped at 120 s.
+- **`run_pipeline.bat` must keep CRLF line endings** (`.gitattributes`): cmd.exe can miss a `:label` in an LF-only batch file. Don't edit it while it's running: cmd reads it as it goes.
 - Book extraction on `D:\` takes ~1 s per book with 4 workers; the whole run is a few hours. Rerunning a stopped run resumes it.

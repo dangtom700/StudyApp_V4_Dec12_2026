@@ -4,6 +4,31 @@ Findings from code reviews, what each one would have broken, and how it was reso
 Newest first. Severity: **important** = a bug introduced by the reviewed change;
 **pre-existing** = already there; **nit** = minor.
 
+## 2026-12-06 (2): audit of what could break a pipeline run
+
+What could make a run fail, hang, lose data or write outside its folders, including from
+untrusted input (downloaded PDFs: names, metadata, contents; Wikipedia responses). Found
+sound: Ghostscript gets an argument list (no shell) and a full path, so a download named like
+an option or `%pipe%…` does nothing; note filenames from PDF titles can't leave the vault
+(separators stripped, `..` → `untitled`, Windows device names suffixed) and frontmatter values
+are JSON; every delete or move records the download name first and never overwrites;
+`run_pipeline.bat` keeps each stage's exit code when logging; no `pickle`, `eval` or shell
+calls; generic User-Agent. Tests: 196 passed (5 new).
+
+| # | Severity | Where | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | pre-existing | `vocab/wikipedia.py` `Client.get` | Errors raised while the response body is read (connection reset, `IncompleteRead`, a non-UTF-8 body) aren't `URLError`, so they escaped the client. Leads are fetched after `define`'s 16 min page scan: one dropped connection lost the scan and stopped the pipeline before `export`. Reproduced with a fake opener. | Caught as `OSError`, `HTTPException`, `ValueError`; a request that never gets through is "no page". The test fails on the old code. |
+| 2 | pre-existing | same | Retry-After was trusted without a limit: "86400" would have slept a day per retry. | Capped at `MAX_RETRY_AFTER` (120 s). |
+| 3 | pre-existing | `ingest/pdf.py` `_extract_all` | `result()` waited with no timeout and `BrokenProcessPool` wasn't handled: a PDF that hangs MuPDF stalled `add` forever; one that crashes it (or exhausts memory) stopped the stage. Failures aren't stored, so every rerun hit the same file first. Old code with a crashing worker: `BrokenProcessPool`. | A break kills the pool. The files in flight are redone one at a time in a single worker (that pins down the culprit), then a fresh pool takes the rest. The bad file comes back failed ("the extractor crashed…" / "timed out after 600 s"). Test with workers that `os._exit` and hang. |
+| 4 | pre-existing | CLI, `run_pipeline.bat` | Nothing stopped two runs overlapping. Two exports moving the same notes through temporary names could lose owner text, and compress deletes `*.gstmp` "left by a killed run", including another run's. | `studyapp/runlock.py`: an OS lock on `<db>.lock`, taken by `cli.LOCKED_COMMANDS`. A second writer exits naming the holder. Checked across two processes, and with the holder killed (lock released, nothing stale). Read-only commands and `meta` / `review accept|reject` don't take it. |
+| 5 | pre-existing | `scripts/run_pipeline.bat` | LF-only line endings: cmd.exe can miss a `:label` in such a file depending on where it falls, and every stage runs through `call :stage_%%S`. | `.gitattributes`: `*.bat`, `*.cmd` `text eol=crlf`; working copy converted (no content change). |
+| 6 | design | — | No backup before writing stages. The DB is the only copy of the 44 V2 book texts and of owner data (verdicts, manual definitions, ratings, notes). | **Open**: waiting for disk space (a full copy is 24.5 GB; owner tables + the 44 texts would take seconds). |
+| 7 | nit | `.env.example` | Listed `V2_DIR` / `V3_DIR`, read by nothing since 50e4f4c. | Removed. |
+
+**Lesson:** an error handler is only as wide as the layer it wraps: urllib wraps connection
+errors but not errors while reading the body. And a failure that isn't recorded happens again
+on every rerun, so "the rerun resumes" doesn't help with a file that breaks the stage.
+
 ## 2026-12-06: `profiles` / `define` split, sketches with the fingerprints (commit 148d3e7)
 
 Reviewed: commit 148d3e7 (`define` split into `profiles` + `define`, dedupe sketches built in

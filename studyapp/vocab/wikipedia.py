@@ -17,10 +17,14 @@
     Dutch").
 
 The MediaWiki client is a port of V2's throttled `_api_get` (word_freq.py)
-onto urllib: backoff on 429 / 5xx, honouring Retry-After.
+onto urllib: backoff on 429 / 5xx, honouring Retry-After (up to MAX_RETRY_AFTER).
+A request that never gets through yields None, never an exception: `define`
+asks Wikipedia only after its ~16 min page scan, and one dropped connection
+must not throw that away.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import sqlite3
@@ -46,6 +50,7 @@ BATCH = 20                  # TextExtracts' exlimit for intro extracts
 MIN_INTERVAL = 0.5
 MAX_ATTEMPTS = 4
 INITIAL_BACKOFF = 2.0
+MAX_RETRY_AFTER = 120.0     # s: a server's Retry-After beyond this is cut down to it, not slept for hours
 MIN_LEAD_COS = 0.05         # lead paragraph vs. concept profile
 MERGE_COS = 0.8             # topic profile vs. article concept profile
 LEAD_MAX_CHARS = 1500
@@ -100,8 +105,11 @@ class Client:
                 if e.code != 429 and e.code < 500:
                     return None
                 retry = e.headers.get("Retry-After") if e.headers else None
-                delay = float(retry) if retry and retry.isdigit() else backoff
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                delay = min(float(retry), MAX_RETRY_AFTER) if retry and retry.isdigit() else backoff
+            # OSError: URLError, timeouts, and a connection reset while the body
+            # is read (which urllib doesn't wrap); HTTPException: IncompleteRead;
+            # ValueError: a body that isn't UTF-8 or JSON.
+            except (OSError, http.client.HTTPException, ValueError):
                 delay = backoff
             if attempt < MAX_ATTEMPTS - 1:
                 time.sleep(delay)
