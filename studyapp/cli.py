@@ -6,6 +6,10 @@
     studyapp ingest books      extract book PDFs (books/, then BOOK_ARCHIVE_DIR) page by page
     studyapp vectors           tokenize new/changed documents, rebuild the TF-IDF index
     studyapp enrich            article metadata (journal, year, abstract, keywords) + citations
+    studyapp vocab             M1 concepts from article keywords
+    studyapp profiles          M2 concept profiles + Wikipedia concepts (seconds; all `tag` needs)
+    studyapp define            M2 mined definitions + Wikipedia leads (~25 min; runs profiles first)
+    studyapp tag               M3 concept tags per chunk and document
     studyapp query [FILE]      rank books and articles against a prompt (default: PROMPT.txt)
     studyapp cite HASH         what a document cites, and what cites it, in the library
     studyapp missing           papers the library cites most but doesn't have
@@ -200,32 +204,55 @@ def cmd_vocab(args) -> int:
     return 0
 
 
-def cmd_define(args) -> int:
-    from studyapp.vocab.define import build_definitions
-
-    paths = load_paths()
+def _m2_inputs(paths):
     directory = index_dir(paths.db)
     if not (directory / "doc_tfidf.npz").exists():
         raise SystemExit("no index yet -- run `studyapp vectors` first")
     conn = db.connect(paths.db)
+    if not conn.execute("SELECT 1 FROM concepts WHERE source = 'article' LIMIT 1").fetchone():
+        conn.close()
+        raise SystemExit("no concepts yet -- run `studyapp vocab` first")
+    return conn, directory
+
+
+def _print_profiles(r) -> None:
+    if r.skipped:
+        print("profiles: vocabulary, index and topics unchanged: current")
+        return
+    print(f"profiles: {r.concepts:,} article concepts; wiki_topics: {r.topics:,} -> {r.topics_by_label:,} merged "
+          f"by label, {r.topics_by_profile:,} by profile, {r.wiki_concepts:,} kept as Wikipedia concepts")
+
+
+def cmd_profiles(args) -> int:
+    from studyapp.vocab.define import build_concept_profiles
+
+    conn, directory = _m2_inputs(load_paths())
     try:
-        if not conn.execute("SELECT 1 FROM concepts WHERE source = 'article' LIMIT 1").fetchone():
-            raise SystemExit("no concepts yet -- run `studyapp vocab` first")
-        print("scanning every page for definitions (a while on the whole library)...")
-        r = build_definitions(conn, paths.db, directory, None, wiki=not args.offline,
-                              force=args.force, jobs=args.jobs, progress=_progress)
+        _print_profiles(build_concept_profiles(conn, directory, force=args.force, log=lambda *a: None))
     finally:
         conn.close()
+    return 0
+
+
+def cmd_define(args) -> int:
+    from studyapp.vocab.define import build_definitions
+
+    paths = load_paths()
+    conn, directory = _m2_inputs(paths)
+    try:
+        r = build_definitions(conn, paths.db, directory, wiki=not args.offline, force=args.force, jobs=args.jobs,
+                              progress=_progress, log=lambda *a: None)
+    finally:
+        conn.close()
+    _print_profiles(r.profiles)
     if r.skipped:
-        print("vocabulary and index unchanged since the last run: nothing to do (--force to redo)")
+        print("definitions: profiles unchanged since the last run: nothing to do (--force to redo)")
         return 0
     pct = lambda n: f"{n:,}/{r.active:,} ({100 * n / max(r.active, 1):.1f}%)"  # noqa: E731
     print(f"\n{r.candidates:,} candidate sentences -> {r.mined:,} mined definitions")
     print(f"active concepts with a mined definition: {pct(r.mined_concepts)}")
     print(f"... with any definition (Wikipedia lead as fallback): {pct(r.defined)}"
           + (f"; {r.requests} Wikipedia requests" if r.requests else ""))
-    print(f"wiki_topics: {r.topics:,} -> {r.topics_by_label:,} merged by label, {r.topics_by_profile:,} by profile, "
-          f"{r.wiki_concepts:,} kept as Wikipedia concepts")
     return 0
 
 
@@ -670,8 +697,12 @@ def _human(n: int) -> str:
 
 def _run_dedupe(conn, paths, args) -> None:
     from studyapp.prep.dedupe import dedupe
+    from studyapp.prep.fingerprint import update_fingerprints
 
     folder = _incoming_folder(paths, args.corpus)
+    n = update_fingerprints(conn, progress=lambda i, total: print(f"  fingerprints {i:,}/{total:,}", flush=True))
+    if n:
+        print(f"  fingerprinted {n:,} library document(s)")
     r = dedupe(conn, folder, args.corpus, dry_run=args.dry_run, delete=getattr(args, "delete", False),
                threshold=getattr(args, "threshold", 0.95))
     print(f"dedupe {folder}: {len(r.unique):,} new, {len(r.duplicates):,} duplicate(s)")
@@ -801,7 +832,6 @@ def cmd_import_legacy(args) -> int:
     from studyapp.index.evaluate import import_fuel_cell_books
     from studyapp.ingest.names import import_article_names
     from studyapp.prep.compress import IMPORT_STAGE, import_legacy_logs
-    from studyapp.vocab.define import adopt_topics
     from studyapp.vocab.wikipedia import import_topics
 
     paths = load_paths()
@@ -814,14 +844,11 @@ def cmd_import_legacy(args) -> int:
               f"compression ledgers: {'already imported' if before else 'none found'} ({n_log:,} rows in compression_log)")
         topics_dir = paths.legacy_file("wiki_topics")
         changed = import_topics(conn, topics_dir) if topics_dir else 0
-        adopted = adopt_topics(conn)
         books = import_fuel_cell_books(conn, paths.legacy_file("fuel-cell-books-hash-to-title.tsv"))
         names = import_article_names(conn, paths.legacy_file("article_hashes.json"))
         conn.commit()
         count = lambda table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: E731
         print(f"Wikipedia topics: {changed:,} imported or updated ({count('wiki_topics'):,} in the database)")
-        if adopted:
-            print("  `define` is still current (it read these same topics)")
         print(f"labelled fuel-cell books (eval --books): {books:,} imported or updated "
               f"({count('fuel_cell_books'):,} in the database)")
         print(f"article download names: {names:,} added "
@@ -888,8 +915,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true", help="rebuild even if the inputs are unchanged")
     p.set_defaults(func=cmd_vocab)
 
-    p = sub.add_parser("define", help="concept profiles, mined definitions, Wikipedia fallback (M2)")
-    p.add_argument("--force", action="store_true", help="redo even if the vocabulary and index are unchanged")
+    p = sub.add_parser("profiles", help="concept profiles and Wikipedia concepts, what `tag` needs (M2, seconds)")
+    p.add_argument("--force", action="store_true", help="rebuild even if the vocabulary, index and topics are unchanged")
+    p.set_defaults(func=cmd_profiles)
+
+    p = sub.add_parser("define", help="mined definitions and Wikipedia leads (M2, ~25 min; runs `profiles` first)")
+    p.add_argument("--force", action="store_true", help="redo the definitions even if the profiles are unchanged")
     p.add_argument("--offline", action="store_true", help="don't ask Wikipedia (cached pages and wiki_topics still used)")
     p.add_argument("--jobs", type=int, default=4, help="worker processes scanning pages")
     p.set_defaults(func=cmd_define)

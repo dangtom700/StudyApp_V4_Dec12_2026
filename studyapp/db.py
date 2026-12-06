@@ -192,7 +192,7 @@ CREATE TABLE doc_fingerprints (
     text_sha256 TEXT NOT NULL,     -- doc_text hash this was computed from
     canon_sha   TEXT,              -- sha256 of the canonical first 20k words; NULL = too little text
     n_chars     INTEGER NOT NULL,  -- length of that canonical text (fuzzy-tier length band)
-    sketch      BLOB               -- bottom-k shingle sketch, filled on first use
+    sketch      BLOB               -- bottom-k shingle sketch, built with the fingerprint
 );
 CREATE INDEX doc_fingerprints_canon ON doc_fingerprints(canon_sha);
 

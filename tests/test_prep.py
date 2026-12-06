@@ -136,6 +136,18 @@ def test_compress_selection_skips_logged_files(v4, source_paths, library):
     assert a not in todo and skipped == 1
 
 
+def test_fingerprints_carry_their_sketch(v4, library):
+    from studyapp.prep import fingerprint as fp
+    assert fp.update_fingerprints(v4) == 2
+    rows = dict(v4.execute("SELECT doc_id, sketch FROM doc_fingerprints"))
+    assert all(blob is not None for blob in rows.values())
+    assert len(fp.unpack(rows[library["a"]])) == fp.SKETCH_SIZE         # 700 words: enough for a full sketch
+    v4.execute("UPDATE doc_fingerprints SET sketch = NULL WHERE doc_id = ?", (library["b"],))   # an older row
+    assert fp.update_fingerprints(v4) == 1 and fp.update_fingerprints(v4) == 0
+    assert fp.library_sketch(v4, library["b"]) == fp.sketch(fp.canonical(
+        v4.execute("SELECT text FROM doc_text WHERE doc_id = ?", (library["b"],)).fetchone()[0]))
+
+
 def test_compress_never_twice_for_a_hash_named_file(v4, source_paths, library):
     """A hash-named file compressed once is skipped even when its size changed
     since (236 V2 books were compressed again after V2 logged them)."""

@@ -9,7 +9,7 @@ import pytest
 from studyapp.corpus.vectors import build_index, update_terms
 from studyapp.vocab import wikipedia
 from studyapp.vocab.build import build_vocab, find_concept
-from studyapp.vocab.define import build_definitions, definitions_of
+from studyapp.vocab.define import build_concept_profiles, build_definitions, definitions_of
 from studyapp.vocab.definitions import Candidate, LabelIndex, best, candidate, clean_page_text, sentences
 from studyapp.vocab.profiles import load_profiles
 
@@ -161,10 +161,11 @@ def test_build_definitions_end_to_end(v4, source_paths, tmp_path):
         "Dutch syntax is the arrangement of words and phrases in the Dutch language, notably its word order.\nMore.",
         encoding="utf-8")
 
+    assert wikipedia.import_topics(v4, topics) == 2
     client = wikipedia.Client(min_interval=0.0, opener=FakeOpener())
-    r = build_definitions(v4, source_paths.db, index_dir, topics, jobs=1, client=client, log=lambda *a: None)
+    r = build_definitions(v4, source_paths.db, index_dir, jobs=1, client=client, log=lambda *a: None)
     assert (r.active, r.mined_concepts, r.defined) == (3, 2, 3)
-    assert (r.topics_by_label, r.wiki_concepts) == (1, 1)
+    assert (r.profiles.topics_by_label, r.profiles.wiki_concepts) == (1, 1)     # profiles ran first
     assert r.primary == {"mined": 1, "manual": 1, "wikipedia": 1}
 
     mpc = definitions_of(v4, find_concept(v4, "model predictive control"))
@@ -178,8 +179,8 @@ def test_build_definitions_end_to_end(v4, source_paths, tmp_path):
     assert dutch[0][0] in load_profiles(index_dir).row                                  # profile saved
 
     # Unchanged inputs: skipped. Forced and offline: the Wikipedia concept keeps its id; manual still there.
-    assert build_definitions(v4, source_paths.db, index_dir, topics, jobs=1, client=client).skipped
-    r2 = build_definitions(v4, source_paths.db, index_dir, topics, wiki=False, force=True, jobs=1,
+    assert build_definitions(v4, source_paths.db, index_dir, jobs=1, client=client).skipped
+    r2 = build_definitions(v4, source_paths.db, index_dir, wiki=False, force=True, jobs=1,
                            log=lambda *a: None)
     assert r2.defined == 3 and r2.requests == 0                                         # fuel cell from the cache
     assert v4.execute("SELECT concept_id FROM concepts WHERE source = 'wikipedia'").fetchone()[0] == dutch[0][0]
@@ -189,7 +190,7 @@ def test_build_definitions_end_to_end(v4, source_paths, tmp_path):
     for f in topics.iterdir():
         f.unlink()
     topics.rmdir()
-    r3 = build_definitions(v4, source_paths.db, index_dir, topics, wiki=False, force=True, jobs=1, log=lambda *a: None)
+    r3 = build_concept_profiles(v4, index_dir, force=True, log=lambda *a: None)
     assert r3.wiki_concepts == 1 and r3.topics == 2
     assert v4.execute("SELECT concept_id FROM concepts WHERE source = 'wikipedia'").fetchone()[0] == dutch[0][0]
 
@@ -198,23 +199,40 @@ def test_build_definitions_end_to_end(v4, source_paths, tmp_path):
     v4.execute("DELETE FROM wiki_topics")
     v4.commit()
     with pytest.raises(NoTopics):
-        build_definitions(v4, source_paths.db, index_dir, None, wiki=False, force=True, jobs=1, log=lambda *a: None)
+        build_concept_profiles(v4, index_dir, force=True, log=lambda *a: None)
     assert v4.execute("SELECT count(*) FROM concepts WHERE source = 'wikipedia'").fetchone()[0] == 1
 
 
-def test_topics_join_the_fingerprint_and_an_old_one_is_adopted(v4, tmp_path):
+def test_profiles_stand_alone_and_define_follows_them(v4, source_paths, tmp_path):
+    """`profiles` is what `tag` needs; `define` reruns only when the profiles
+    (vocabulary, index, topics) changed, and brings them up to date itself."""
     from studyapp import db
-    from studyapp.vocab.define import STAGE, _fingerprint, adopt_topics
+    from studyapp.vocab.define import STAGE, profiles_current
+    for i, doc in enumerate("abc"):
+        _doc(v4, doc * 64, "article", ["Model predictive control", "Fuel cell"], [FILLER, MPC_DEF])
+    v4.commit()
+    update_terms(v4, jobs=1)
+    index_dir = tmp_path / "vectors"
+    build_index(v4, index_dir)
+    build_vocab(v4)
     topics = tmp_path / "t"
     topics.mkdir()
     (topics / "fuel_cell.txt").write_text("A fuel cell converts chemical energy.", encoding="utf-8")
-    old = _fingerprint(v4, True).rsplit("/topics:", 1)[0]          # what `define` recorded before v12
-    db.set_fingerprint(v4, STAGE, old)
-    assert wikipedia.import_topics(v4, topics) == 1 and wikipedia.import_topics(v4, topics) == 0
-    assert adopt_topics(v4) and db.get_fingerprint(v4, STAGE) == _fingerprint(v4, True)
-    (topics / "fuel_cell.txt").write_text("Edited.", encoding="utf-8")
     assert wikipedia.import_topics(v4, topics) == 1
-    assert db.get_fingerprint(v4, STAGE) != _fingerprint(v4, True)  # an edited topic makes `define` rerun
+
+    assert not profiles_current(v4)
+    assert not build_concept_profiles(v4, index_dir, log=lambda *a: None).skipped
+    assert profiles_current(v4) and db.get_fingerprint(v4, STAGE) is None   # tag may run; no definitions yet
+    assert build_concept_profiles(v4, index_dir).skipped
+    r = build_definitions(v4, source_paths.db, index_dir, wiki=False, jobs=1, log=lambda *a: None)
+    assert r.profiles.skipped and not r.skipped                               # profiles reused, not rebuilt
+    assert build_definitions(v4, source_paths.db, index_dir, wiki=False, jobs=1).skipped
+
+    (topics / "fuel_cell.txt").write_text("Edited.", encoding="utf-8")       # an edited topic...
+    assert wikipedia.import_topics(v4, topics) == 1
+    assert not profiles_current(v4)                                          # ...makes the profiles stale
+    r = build_definitions(v4, source_paths.db, index_dir, wiki=False, jobs=1, log=lambda *a: None)
+    assert not r.profiles.skipped and not r.skipped and profiles_current(v4)
 
 
 def test_redirected_and_list_pages_are_not_definitions():

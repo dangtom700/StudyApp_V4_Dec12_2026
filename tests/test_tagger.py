@@ -105,10 +105,10 @@ def tagged_library(v4, source_paths, tmp_path):
 
 
 def _mark_profiles_current(conn):
-    """What `studyapp define` records once the profiles are saved."""
+    """What `studyapp profiles` records once the profiles are saved."""
     from studyapp import db
-    db.set_fingerprint(conn, "definitions",
-                       f"v0/{db.get_fingerprint(conn, 'vocab')}/{db.get_fingerprint(conn, 'vectors')}/offline")
+    from studyapp.vocab.define import PROFILES_STAGE, _profiles_fingerprint
+    db.set_fingerprint(conn, PROFILES_STAGE, _profiles_fingerprint(conn))
     conn.commit()
 
 
@@ -211,3 +211,15 @@ def test_signal_pruning_keeps_label_hits_then_closest_profiles():
         tagger.MAX_SIGNALS = old_max
     assert sig.signals[159][0] == 1                          # label hit kept
     assert sorted(sig.signals) == [100, 101, 110, 111, 159]  # then the 4 closest; the tie goes to the lower id
+
+
+def test_profile_digest_ignores_row_order():
+    import numpy as np
+    import scipy.sparse as sp
+    from studyapp.vocab.profiles import Profiles, digest
+    m = sp.csr_matrix(np.array([[0.6, 0.0, 0.8], [0.0, 1.0, 0.0]]))
+    a = Profiles(m, [7, 3], {7: 0, 3: 1})
+    b = Profiles(m[[1, 0]].tocsr(), [3, 7], {3: 0, 7: 1})
+    assert digest(a) == digest(b)
+    c = Profiles(sp.csr_matrix(np.array([[0.8, 0.0, 0.6], [0.0, 1.0, 0.0]])), [7, 3], {7: 0, 3: 1})
+    assert digest(a) != digest(c)                               # a changed row still shows

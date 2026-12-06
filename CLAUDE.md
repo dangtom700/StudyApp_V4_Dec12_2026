@@ -4,7 +4,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-05)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 189 tests). V2 and V3 have been deleted and everything V4 kept from them is in the DB; `legacy/` can be deleted.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 191 tests). V2 and V3 have been deleted and everything V4 kept from them is in the DB; `legacy/` was deleted (2026-12-05).
 
 | Stage | Module | State |
 |---|---|---|
@@ -21,7 +21,7 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | enrich: citations | `corpus/citations.py` | **Done** on all 18,557 documents (books too): 942,994 cited DOIs from 12,423 documents; **1,244 in-library links**; **3,487 missing papers cited by ≥5** of yours (top: LeCun *Deep learning* 72, LSTM 62, Random Forests 58) |
 | passages | `use/passages.py` | Built and tested. Best page + snippet per hit, ~20 ms per document; skips reference lists and the title block |
 | M1 vocabulary | `vocab/` (normalize, acronyms, cluster, hierarchy, build) | **Done** (`studyapp vocab`, same as the trial): 45,266 keyword uses → 27,300 concepts, **2,248 active**; all PEMFC variants in one concept (460 articles), `fuel cell` separate (broader); no labels ≤2 chars; no false merges among 29 multi-head clusters |
-| M2 profiles + definitions | `vocab/` (profiles, definitions, wikipedia, define) | **Done** (`studyapp define`, ~25 min): **72.2% of active concepts have a mined definition** (1,622/2,248; target ≥70%), 77.2% with a Wikipedia lead as fallback. Primary definitions: 1,557 mined (mostly from books), 178 Wikipedia. Hand spot-check: ~21/30 good. wiki_topics: 64 merged into article concepts, 1,961 kept as Wikipedia concepts |
+| M2 profiles + definitions | `vocab/` (profiles, definitions, wikipedia, define) | **Done**. Two stages (2026-12-06): `studyapp profiles` (~1.5 min: article and Wikipedia concept profiles, the Wikipedia concepts; all `tag` needs) and `studyapp define` (~25 min: mined definitions, Wikipedia leads; runs `profiles` first). Last full run: **72.2% of active concepts have a mined definition** (1,622/2,248; target ≥70%), 77.2% with a Wikipedia lead as fallback. Primary definitions: 1,557 mined (mostly from books), 178 Wikipedia. Hand spot-check: ~21/30 good. wiki_topics: 64 merged into article concepts, 1,961 kept as Wikipedia concepts |
 | M3 tagging | `index/` (tagger, rollup, evaluate, review) | **Done** (2026-12-05): all 18,557 documents; 6.0 M chunk tags, 535k inferred + 17.7k author document tags. Article hold-out: **P@5 0.248** (ceiling 0.472: hidden articles have ~2 active-concept keywords; target 0.4), **R@10 0.655**. Book check (`eval --books`, 23 fuel-cell concepts): fuel-cell books with V2 signal ≥2000 have one in their top 10 in **26/31** (top 30: 30/31); control books 9/705 false positives. `REVIEW_BANDS` calibrated. ~21 min for the library with `--jobs 10` |
 | M4 search | `corpus/fts.py`, `use/search.py` | **Done** (2026-12-05): 18,557 documents, 1,271,321 chunks, ~55 min; contentless FTS5 (schema v10) added 2.1 GB (DB 24.2 GB). A search takes a few seconds including conda start-up. A quoted argument is a phrase. BM25 per chunk, best page and sentence per document, concept facets, `--concept/--kind/--year` filters; a document matching only in its reference list ranks last |
 | M4 concept pages | `use/concepts.py` | `studyapp concept` lists top books and articles (with page, author keyword / via narrower), owner verdicts applied |
@@ -31,7 +31,7 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 
 **Next, in this order** (stages that write must not overlap; see Gotchas):
 1. Open `../notes` in Obsidian (M4's "done when": concept and book notes render with working links). Search ranking: documents rank by their best chunk; weighting the number of matching chunks would favour handbooks over a passing mention.
-2. Known cost: after `studyapp add`, the index changes, so `tag` refuses until `define` has rebuilt the profiles. `define` rescans every page for definitions (~25 min) even when only profiles are needed. Worth splitting into `profiles` (seconds) and `define`, or caching definition candidates per document.
+2. `define` still rescans every page (~25 min) whenever the profiles change, i.e. after every `add`. It no longer blocks `tag` (split 2026-12-06), and the pipeline runs it after `tag` and `fts`, so `-define` gives a quicker run. Caching candidates per document wouldn't help much: they depend on the labels, which change whenever `vocab` does.
 
 Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.md).
 
@@ -52,6 +52,8 @@ Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.m
 - **Generic one-word concepts dominate naive tagging:** *control* was wrong in the top 5 of 407 hidden articles and right in 5. One-word, non-acronym labels give no label hits (they're tagged by profile only), and documents rank tags by score × a concept-IDF weight (`concept_stats`): P@5 0.200 → 0.248, R@10 0.591 → 0.655.
 - **V2's fuel-cell book labels are keyword counts, not judgements:** its weak-signal "fuel-cell" books include petroleum, heavy-metal and power-engineering handbooks. `eval --books` reports recall per V2 `fc_signal` tier (≥2000: 84% in the top 10; <1000: 29%); only the strong tier is a real test.
 - **Books and articles score on different scales:** median inferred-tag score 0.60 for books vs 1.40 for articles (books' coverage fractions are smaller), so thresholds on raw scores need one value per kind (`REVIEW_BANDS`: each kind's p75–p90). Agreement with author keywords rises steadily with the score, with no knee to cut at.
+- **Dedupe's fuzzy tier compares a long download with thousands of books:** its ±2% length band is on canonical text cut at 20,000 words, which every book reaches. Library sketches built on first use made the first `add` after the library build run for tens of minutes; `update_fingerprints` now builds the sketch with the text hash (a one-time backfill of rows without one, with progress, at the start of dedupe).
+- **A content digest must not depend on row order:** the tag fingerprint hashed the profile matrix row by row. When the topics moved from files (`sorted(glob)`, case-insensitive on Windows) to `wiki_topics` (`ORDER BY title`), identical profiles got a new digest and would have retagged the library (~21 min) for nothing. `profiles.digest` now sorts rows by concept id.
 - **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
 
 ## V2 and V3 were deleted (owner, 2026-12-04)
@@ -62,13 +64,13 @@ V4 runs on its own. Everything it needed from them:
 - [x] Name maps imported into the `file_names` table.
 - [x] Tokenizer parity frozen as golden output.
 - [x] Books finished with 0 failures; `ingest fallback` done (44 books). V2 and V3 deleted.
-- [x] `studyapp import-legacy` (2026-12-05): the compression ledgers (13,994 rows), the 2,025 Wikipedia topics, the 830 labelled fuel-cell books and V3's article names are in the DB (`compression_log`, `wiki_topics`, `fuel_cell_books` (v13), `file_names`). It is the only code that reads `legacy/` (`Paths.legacy_file`); the V2/V3 paths, the bootstrap fallback and `preserve_legacy.py` were removed. **`legacy/` can be deleted.** The 44 fallback book texts then exist only in the DB (back it up).
+- [x] `studyapp import-legacy` (2026-12-05): the compression ledgers (13,994 rows), the 2,025 Wikipedia topics, the 830 labelled fuel-cell books and V3's article names are in the DB (`compression_log`, `wiki_topics`, `fuel_cell_books` (v13), `file_names`). It is the only code that reads `legacy/` (`Paths.legacy_file`); the V2/V3 paths, the bootstrap fallback and `preserve_legacy.py` were removed. **`legacy/` was deleted on 2026-12-05**, after checking that the 44 fallback book texts are in the DB (they exist nowhere else now: back the DB up). `import-legacy` finds nothing to import without it.
 
 ## Workflow for new downloads
 
 Drop new PDFs into `../articles/` or `../books/` under their download names. Anything not yet named `<sha256>.pdf` is "incoming".
 
-**Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → define → tag → fts → export → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
+**Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → profiles → tag → fts → define → export → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
 
 Or stage by stage:
 
@@ -87,9 +89,10 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   # most-cited papers you don
 studyapp sweep                              # library duplicates, report only
 studyapp titles [--dry-run] [--force]       # titles from the PDF: full article titles (cut download names), documents with no name
 studyapp vocab [--force]                    # M1: concepts from article keywords (after enrich)
-studyapp define [--force] [--offline]       # M2: profiles, mined definitions, Wikipedia fallback (after vocab, ~25 min)
+studyapp profiles [--force]                 # M2: concept profiles + Wikipedia concepts (after vocab, ~1.5 min; what tag needs)
+studyapp define [--force] [--offline]       # M2: mined definitions, Wikipedia fallback (~25 min; runs profiles first)
 studyapp concept <label|acronym>            # a concept's definitions, labels, broader/narrower/related, top books and articles
-studyapp tag [--force]                      # M3: concept tags per chunk and per document (after define, ~21 min)
+studyapp tag [--force]                      # M3: concept tags per chunk and per document (after profiles, ~21 min)
 studyapp eval [--grid] | --books            # M3: article hold-out P@5/R@10, or V2's fuel-cell book check
 studyapp tags <hash|prefix|DOI>             # a document's tags, where each starts
 studyapp review [accept|reject <hash> <concept>]   # doubtful tags; verdicts survive every rebuild
@@ -98,7 +101,7 @@ studyapp search WORDS... [--concept C] [--kind K] [--year-from Y] [--year-to Y] 
 studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons
 studyapp meta <hash|prefix|DOI> [--status unread|reading|read] [--rating 1-5] [--note TEXT]   # owner data, never rebuilt
 studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   # Obsidian vault (default <STUDYAPP_ROOT>/notes)
-studyapp import-legacy                      # legacy/ -> DB: ledgers, Wikipedia topics, fuel-cell labels, article names (done)
+studyapp import-legacy                      # legacy/ -> DB: ledgers, Wikipedia topics, fuel-cell labels, article names (done; folder deleted)
 studyapp stats
 ```
 
@@ -108,7 +111,7 @@ studyapp stats
 
 - Articles: `../articles/<sha256>.pdf` (9,158).
 - Book PDFs: normally on the **external drive `D:\`** (9,355 files; `BOOK_ARCHIVE_DIR` in `.env`). `../Move-Pdf.ps1` moves them out of `../books/`, which is usually empty apart from `_original_names.json`. Ingest needs D:\ connected. `source_path` is always stored as `books/<sha>.pdf`, whichever of the two folders holds the file.
-- V4 data: `data/studyapp_v4.db` (SQLite, WAL), `data/vectors/` (the index). `legacy/` (copies of V2/V3 files, all imported, deletable). All git-ignored, and the repo has a GitHub remote.
+- V4 data: `data/studyapp_v4.db` (SQLite, WAL), `data/vectors/` (the index). Both are git-ignored, and the repo has a GitHub remote.
 
 ## Setup and tests
 

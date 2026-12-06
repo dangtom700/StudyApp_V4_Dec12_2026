@@ -5,8 +5,11 @@ rem  switched on. Every stage is incremental (it skips work whose inputs have
 rem  not changed), so a full run on an unchanged library takes a few minutes.
 rem
 rem  Typical costs when there IS work: new articles change the keywords, so
-rem  vocab rebuilds, define rescans every page (~25 min) and tag retags the
-rem  library (~21 min). New books alone: define and tag, not vocab.
+rem  vocab rebuilds, profiles follow (seconds), tag retags the library
+rem  (~21 min) and define rescans every page (~25 min). New books alone: the
+rem  same without vocab. define runs after tag and fts: nothing but the
+rem  concept pages (export) needs it, so `-define` gives a quicker run whose
+rem  definitions catch up on a later one.
 rem
 rem  Usage (run from anywhere; see --help for everything):
 rem    scripts\run_pipeline.bat                       stages switched on below
@@ -25,9 +28,10 @@ rem ---- stage defaults: 1 = run, 0 = skip -------------------------------------
 set "RUN_ARTICLES=1"   & rem add articles: new downloads in ..\articles - dedupe, compress, hash, ingest, enrich, vectors
 set "RUN_BOOKS=1"      & rem add books: the same for ..\books (skipped with a warning if the book drive is missing)
 set "RUN_VOCAB=1"      & rem M1 concepts from article keywords
-set "RUN_DEFINE=1"     & rem M2 profiles + definitions (~25 min when the vocabulary or index changed)
+set "RUN_PROFILES=1"   & rem M2 concept profiles + Wikipedia concepts (seconds; what tag needs)
 set "RUN_TAG=1"        & rem M3 concept tags per chunk and document
 set "RUN_FTS=1"        & rem M4 full-text search index
+set "RUN_DEFINE=1"     & rem M2 mined definitions + Wikipedia leads (~25 min when the profiles changed)
 set "RUN_EXPORT=1"     & rem M4 Obsidian vault
 set "RUN_EVALBOOKS=0"  & rem fuel-cell book check (a few seconds)
 set "RUN_EVAL=0"       & rem article hold-out P@5 / R@10 (minutes)
@@ -46,7 +50,7 @@ set "DRY_RUN=0"
 set "KEEP_GOING=0"     & rem 1: carry on after a failed stage
 set "LOG=0"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
 
-set "STAGES=articles books vocab define tag fts export evalbooks eval review stats"
+set "STAGES=articles books vocab profiles tag fts define export evalbooks eval review stats"
 for %%S in (%STAGES%) do set "FORCE_%%S=0"
 
 rem ---- arguments -------------------------------------------------------------
@@ -200,6 +204,12 @@ if "%FORCE_VOCAB%"=="1" set "CMD=!CMD! --force"
 call :run "M1 vocabulary"
 exit /b !errorlevel!
 
+:stage_profiles
+set "CMD=profiles"
+if "%FORCE_PROFILES%"=="1" set "CMD=!CMD! --force"
+call :run "M2 concept profiles"
+exit /b !errorlevel!
+
 :stage_define
 set "CMD=define --jobs %JOBS%"
 if "%OFFLINE%"=="1" set "CMD=!CMD! --offline"
@@ -289,9 +299,10 @@ echo Stages, in run order (default in brackets; edit the RUN_ lines at the top t
 echo   articles   [%RUN_ARTICLES%]  add articles: new downloads in ..\articles, dedupe to vectors
 echo   books      [%RUN_BOOKS%]  add books: new downloads in ..\books; needs the book drive
 echo   vocab      [%RUN_VOCAB%]  M1 concepts from article keywords
-echo   define     [%RUN_DEFINE%]  M2 profiles and definitions, ~25 min when inputs changed
+echo   profiles   [%RUN_PROFILES%]  M2 concept profiles, seconds; what tag needs
 echo   tag        [%RUN_TAG%]  M3 concept tags, ~21 min when inputs changed
 echo   fts        [%RUN_FTS%]  M4 full-text search index
+echo   define     [%RUN_DEFINE%]  M2 definitions for concept pages, ~25 min when the profiles changed
 echo   export     [%RUN_EXPORT%]  M4 Obsidian vault
 echo   evalbooks  [%RUN_EVALBOOKS%]  fuel-cell book check
 echo   eval       [%RUN_EVAL%]  article hold-out P@5 / R@10, minutes
@@ -302,7 +313,7 @@ echo   +stage / -stage    switch a stage on / off for this run; +all / -all for 
 echo                      e.g.  -all +fts +export      only the search index and the vault
 echo.
 echo Options:
-echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, define, tag, fts
+echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, profiles, tag, fts, define
 echo   --dry-run          run only the add stages, as a dry run: list what would happen, change nothing
 echo   --offline          define asks Wikipedia nothing
 echo   --jobs N           worker processes, default %JOBS%

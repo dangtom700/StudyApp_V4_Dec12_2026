@@ -124,9 +124,14 @@ def restrict(profiles: Profiles, keep: set[int]) -> Profiles:
 
 
 def digest(profiles: Profiles) -> str:
-    """Content hash of the profiles: changes exactly when a tagger input changes."""
-    m = profiles.matrix
-    h = hashlib.sha256(json.dumps(profiles.concept_ids).encode())
+    """Content hash of the profiles: changes exactly when a tagger input changes.
+    Independent of row order, which the tagger ignores (it looks rows up by
+    concept id): the Wikipedia rows once came in file order, then in title
+    order, and the same profiles must not look changed."""
+    order = sorted(profiles.concept_ids)
+    m = profiles.matrix[[profiles.row[c] for c in order]].tocsr() if order else profiles.matrix.tocsr()
+    m.sort_indices()
+    h = hashlib.sha256(json.dumps(order).encode())
     for part in (m.data, m.indices, m.indptr):
         h.update(np.ascontiguousarray(part).tobytes())
     return h.hexdigest()[:16]

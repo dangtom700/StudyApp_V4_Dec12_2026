@@ -5,6 +5,12 @@ two copies of a book (compressed and original) share their text even though
 their bytes differ. The fingerprint is taken from the canonical form of the
 first FINGERPRINT_WORDS words: NFKC, casefold, punctuation dropped, whitespace
 collapsed. A word cap, not a character cap, so both sides are cut at the same word.
+
+The fuzzy tier's sketch is built with the fingerprint, from the same canonical
+text. Its length band is narrow, but every book reaches the word cap, so a long
+incoming document is compared with thousands of library documents: building
+their sketches on first use made the first dedupe after a big ingest take tens
+of minutes.
 """
 from __future__ import annotations
 
@@ -67,18 +73,21 @@ def unpack(blob: bytes | None) -> list[int] | None:
 
 
 def update_fingerprints(conn: sqlite3.Connection, progress=None) -> int:
-    """Fingerprint every document whose text changed since. Returns how many."""
+    """Fingerprint (text hash, length, sketch) every document whose text changed
+    since, or whose row has no sketch yet (rows from before sketches were built
+    here). Returns how many."""
     current = dict(conn.execute("SELECT doc_id, text_sha256 FROM doc_text").fetchall())
-    stored = dict(conn.execute("SELECT doc_id, text_sha256 FROM doc_fingerprints").fetchall())
+    stored = {d: sha for d, sha, has_sketch in conn.execute(
+        "SELECT doc_id, text_sha256, sketch IS NOT NULL FROM doc_fingerprints") if has_sketch}
     todo = sorted(d for d, sha in current.items() if stored.get(d) != sha)
     for i, doc_id in enumerate(todo, 1):
         raw = conn.execute("SELECT substr(text, 1, ?) FROM doc_text WHERE doc_id = ?", (READ_CHARS, doc_id)).fetchone()[0]
         canon = canonical(raw)
         conn.execute(
-            "INSERT INTO doc_fingerprints(doc_id, text_sha256, canon_sha, n_chars, sketch) VALUES (?,?,?,?,NULL) "
+            "INSERT INTO doc_fingerprints(doc_id, text_sha256, canon_sha, n_chars, sketch) VALUES (?,?,?,?,?) "
             "ON CONFLICT(doc_id) DO UPDATE SET text_sha256 = excluded.text_sha256, "
-            "canon_sha = excluded.canon_sha, n_chars = excluded.n_chars, sketch = NULL",
-            (doc_id, current[doc_id], text_sha(canon), len(canon)),
+            "canon_sha = excluded.canon_sha, n_chars = excluded.n_chars, sketch = excluded.sketch",
+            (doc_id, current[doc_id], text_sha(canon), len(canon), pack(sketch(canon))),
         )
         if i % 500 == 0:
             conn.commit()
@@ -89,8 +98,8 @@ def update_fingerprints(conn: sqlite3.Connection, progress=None) -> int:
 
 
 def library_sketch(conn: sqlite3.Connection, doc_id: str) -> list[int]:
-    """A library document's sketch, built on first use and cached: tiers 1-4
-    resolve almost every duplicate without one."""
+    """A library document's sketch: stored by update_fingerprints, which dedupe
+    runs first; built and stored here only for a row that lacks one."""
     row = conn.execute("SELECT sketch FROM doc_fingerprints WHERE doc_id = ?", (doc_id,)).fetchone()
     cached = unpack(row[0]) if row else None
     if cached is not None:

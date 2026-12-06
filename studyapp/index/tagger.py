@@ -344,7 +344,7 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
                 force: bool = False, jobs: int = 4, progress=None) -> TagResult:
     from studyapp.vocab.define import profiles_current
     if not profiles_current(conn):
-        raise StaleProfiles("the concept profiles predate the vocabulary or the index -- run `studyapp define` first")
+        raise StaleProfiles("the concept profiles predate the vocabulary or the index -- run `studyapp profiles` first")
     check_index_files(index_dir)            # here, not in the workers: an error there is only "BrokenProcessPool"
     result = TagResult()
     # Rows of concepts deleted or rejected since (an owner's 'rejected' Wikipedia concept) are dropped.
