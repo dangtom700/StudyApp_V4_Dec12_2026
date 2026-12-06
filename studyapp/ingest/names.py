@@ -1,10 +1,10 @@
-"""Original download names: the V2/V3 name maps, kept in V4's database.
+"""Original download names, kept in V4's database (file_names).
 
-books/_original_names.json  {sha256: [name, ...]}   (outside V2; stays)
-V3 data/article_hashes.json {sha256: name}          (deleted with V3)
-
-Importing is additive and idempotent: once V3 is gone its map is simply
-missing, and the names already imported stay.
+books/_original_names.json     {sha256: [name, ...]}   read on every ingest
+legacy/article_hashes.json     {sha256: name}          V3's map, imported once by
+                                                       `studyapp import-legacy`
+New downloads get their name from `studyapp hash`. Importing is additive and
+idempotent: a map that is gone leaves the names already imported in place.
 """
 from __future__ import annotations
 
@@ -20,18 +20,21 @@ def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
-def import_name_maps(conn: sqlite3.Connection, paths: Paths) -> int:
-    """Copy both name maps into file_names. Returns rows added."""
-    rows = []
-    for sha, names in _load(paths.book_names).items():
-        rows += [(sha.lower(), "books", seq, name) for seq, name in enumerate(names)]
-    for sha, name in _load(paths.article_names).items():
-        rows.append((sha.lower(), "articles", 0, name))
+def _insert(conn: sqlite3.Connection, rows: list[tuple[str, str, int, str]]) -> int:
     before = conn.total_changes
-    conn.executemany(
-        "INSERT OR IGNORE INTO file_names(doc_id, source, seq, name) VALUES (?,?,?,?)", rows
-    )
+    conn.executemany("INSERT OR IGNORE INTO file_names(doc_id, source, seq, name) VALUES (?,?,?,?)", rows)
     return conn.total_changes - before
+
+
+def import_name_maps(conn: sqlite3.Connection, paths: Paths) -> int:
+    """Copy the book name map into file_names. Returns rows added."""
+    return _insert(conn, [(sha.lower(), "books", seq, name)
+                          for sha, names in _load(paths.book_names).items() for seq, name in enumerate(names)])
+
+
+def import_article_names(conn: sqlite3.Connection, path: Path | None) -> int:
+    """Copy V3's article name map ({sha256: name}) into file_names. Returns rows added."""
+    return _insert(conn, [(sha.lower(), "articles", 0, name) for sha, name in _load(path).items()]) if path else 0
 
 
 def refresh_titles(conn: sqlite3.Connection) -> int:

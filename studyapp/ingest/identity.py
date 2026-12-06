@@ -30,9 +30,6 @@ NON_ARTICLE_DOI_PREFIXES = frozenset({
 # "⟩" comes from HAL cover pages, which print DOIs as ⟨10.xxx/yyy⟩.
 _CLOSERS = {")": "(", "]": "[", "}": "{", "⟩": "⟨"}
 
-# V3 keys a no-DOI article as "sha256:<hash>" (extract_text.py sha_file_id).
-V3_SHA_PREFIX = "sha256:"
-
 # V2 appends _YY_MM_DD_HH_MM_SS to names it has seen before; a browser adds
 # " (1)" to a repeated download, before or after that stamp.
 _V2_SUFFIX_RE = re.compile(r"(?:\s*\(\d+\))?_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}(?:\s*\(\d+\))?$")
@@ -74,11 +71,6 @@ def find_article_doi(text: str) -> str | None:
     return None
 
 
-def doi_from_v3_file_id(file_id: str) -> str | None:
-    """V3's file_id is the article DOI, or sha256:<hash> when it found none."""
-    return None if file_id.startswith(V3_SHA_PREFIX) else file_id
-
-
 def clean_title(original_name: str) -> str:
     """`Internal Swelling Reactions in Concrete_26_11_03_19_07_20.pdf`
     -> `Internal Swelling Reactions in Concrete`."""
@@ -115,12 +107,10 @@ def completes(name: str, title: str) -> bool:
     return SequenceMatcher(None, n, t[:len(n)]).ratio() >= COMPLETES_MIN_RATIO
 
 
-def provisional_kind(doi: str | None, in_v2: bool, page_count: int | None) -> str:
-    """kind before M1 can look for a Keywords block. Not decided by corpus
-    alone (HANDOFF.md gotcha 2): a DOI means article; otherwise a V2 file is a
-    book; otherwise a long no-DOI V3 file is a book."""
+def provisional_kind(doi: str | None, page_count: int | None) -> str:
+    """kind of a PDF in the articles folder (the books folder is always 'book').
+    Not decided by folder alone (HANDOFF.md gotcha 2): a DOI means article;
+    otherwise a long file is a book."""
     if doi:
         return "article"
-    if in_v2:
-        return "book"
     return "book" if page_count and page_count >= BOOK_MIN_PAGES else "article"

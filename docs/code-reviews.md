@@ -19,10 +19,18 @@ then `studyapp import-legacy` ran on the live DB. Tests: 192 passed. Schema v12.
 | 4 | important | `ingest/article_meta.py` | The last year fallback read `documents.title`, which became the full title (`studyapp titles`). A re-parse would have dropped the year of 114 articles and changed one to a year in its title ("…GLOBOCAN 2022"). | The year comes from the download name (`file_names`). Re-parse check on real data: 0 lost, 0 changed. |
 | S1 | nit | `corpus/vectors.py`, `use/query.py` | The index files were written in place, before the matrix's atomic replace: an interruption left new stems/doc ids next to the old matrix, and `load_index` would attribute scores to the wrong documents. | All files go to temporary names, then are swapped in while a `.building` marker exists. `load_index` (and `tag`) refuse the directory while it exists, and check that the shapes agree. |
 
-**Open (found while verifying #2):** 236 books whose last log entry is `compressed` are now
-smaller than the logged output (compressed again after V2 logged them). The skip rule needs an
-exact size match, so `compress --library` would compress them once more. Suggested: for
-hash-named files, skip any file with a `compressed` entry under its name.
+**Found while verifying #2, fixed the same day:** 236 books whose last log entry is `compressed`
+were smaller than the logged output (compressed again after V2 logged them). The skip rule
+needed an exact size match, so `compress --library` would have compressed them once more. Now a
+hash-named file with any `compressed` entry under its name is skipped (its name is its doc_id);
+incoming download names, which can recur, keep the size rule. Dry run: 4,484 books skipped
+(+236), 4,905 to process.
+
+**Legacy cleanup, the same day:** the fuel-cell TSV went into `fuel_cell_books` (schema v13, 830
+rows; `eval --books` unchanged, 26/31 in the strong tier) and V3's article names into
+`file_names`, both through `import-legacy`, now the only reader of `legacy/`. Removed: the V2/V3
+paths in `config`, `ingest/bootstrap.py`, `scripts/preserve_legacy.py`, the V3-id DOI fallback
+in `identity`, the V3 tokenizer parity test (the frozen `tests/golden/` output stays). Tests: 189.
 
 **Lesson:** before deleting a folder, find every reader of it, including stages that rebuild
 rows *from* it: an absent input looks exactly like "everything was removed".

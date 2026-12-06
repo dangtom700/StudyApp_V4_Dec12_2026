@@ -4,18 +4,18 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-05)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 192 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 189 tests). V2 and V3 have been deleted and everything V4 kept from them is in the DB; `legacy/` can be deleted.
 
 | Stage | Module | State |
 |---|---|---|
 | ingest articles | `ingest/pdf.py` | **Done**: 9,158 extracted, 0 failed; 143,314 pages, 101,922 chunks, all with page spans |
 | ingest books | `ingest/pdf.py` | **Done** (2026-12-04): 9,355 extracted, 0 failed. Library: 18,557 documents, 3.29 M pages, 1.27 M chunks |
-| ingest fallback | `ingest/bootstrap.py` | **Done**: 44 inserted from V2 text (the 45th had PDF text). These 44 have no pages |
+| ingest fallback | (removed) | **Done**: 44 books with no PDF were inserted from V2 text (`text_source 'v2'`, no pages). The module is gone; if such a PDF turns up, `ingest` replaces the text with paged PDF text |
 | titles | `ingest/titles.py` | **Done**: 331 books had no download name; 324 titled from PDF metadata, 7 from the first page (`derived_titles`). **Article full titles** (done 2026-12-05): ScienceDirect download names cut the title at ~50–60 chars; the PDF Title field completed **8,640 of 9,142**; 472 have no metadata title, 30 disagree with their name (DOI-only metadata, `[formula omitted]`, a RETRACTED prefix dropped) and keep it. Used only when it matches the cut name (`identity.completes`); `add articles` does it for new downloads |
 | vectors | `corpus/vectors.py` | **Done**: 18,557 documents × 1.0 M stems, 31.2 M nonzeros |
 | query | `use/query.py` | Built. A trial on 1,221 documents gave sensible rankings in 40–110 ms |
 | dedupe / sweep | `prep/dedupe.py` | Built and tested. `sweep` (library duplicates, report only) needs the fingerprints, after the books finish |
-| compress | `prep/compress.py` | Built. Tested with the real Ghostscript 10.07. Imports the V2/V3 compression logs on first run |
+| compress | `prep/compress.py` | Built. Tested with the real Ghostscript 10.07. The V2/V3 ledgers are in `compression_log` (`import-legacy`). A hash-named file is never compressed twice (236 V2 books whose size changed after V2 logged them are skipped); an incoming name is skipped only at its logged size |
 | hash | `prep/hashing.py` | Built and tested |
 | enrich: metadata | `ingest/article_meta.py` | Built and tested. Read-only trial on 9,156 articles: journal 95%, year 99.9%, abstract 97%, keywords 97.5% (median 5; 29k distinct, 2.2k in ≥3 articles) |
 | enrich: citations | `corpus/citations.py` | **Done** on all 18,557 documents (books too): 942,994 cited DOIs from 12,423 documents; **1,244 in-library links**; **3,487 missing papers cited by ≥5** of yours (top: LeCun *Deep learning* 72, LSTM 62, Random Forests 58) |
@@ -58,11 +58,11 @@ Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.m
 
 V4 runs on its own. Everything it needed from them:
 - [x] Text extracted from the PDFs themselves, page by page (V2/V3 had lost page breaks).
-- [x] Copied into `legacy/` (git-ignored) by `scripts/preserve_legacy.py`: `wiki_topics/` (2,025 texts, for M2), the fuel-cell ground-truth TSV (M3), `article_hashes.json`, the V2/V3 compression, rename and batch-move logs, V3's last prompt, and the V2 text of the **45 books with no PDF**. `config.Paths` falls back to these copies once V2/V3 are gone.
+- [x] Copied into `legacy/` (git-ignored) by a script since removed: `wiki_topics/` (2,025 texts, for M2), the fuel-cell ground-truth TSV (M3), `article_hashes.json`, the V2/V3 compression, rename and batch-move logs, V3's last prompt, and the V2 text of the **45 books with no PDF**.
 - [x] Name maps imported into the `file_names` table.
 - [x] Tokenizer parity frozen as golden output.
-- [x] Books finished with 0 failures; `ingest fallback` done. V2 and V3 deleted; `config.Paths` resolves everything to `legacy/` (only `v3_db` is gone, used by the finished `ingest fallback`).
-- [x] `studyapp import-legacy` (2026-12-05): the compression ledgers (13,994 rows) and the 2,025 Wikipedia topics are in the DB (`compression_log`, `wiki_topics`). Nothing in `legacy/` is read any more except the fuel-cell TSV (`eval --books`). The 44 fallback book texts in `legacy/v2_raw_text` exist only in the DB once deleted (back it up).
+- [x] Books finished with 0 failures; `ingest fallback` done (44 books). V2 and V3 deleted.
+- [x] `studyapp import-legacy` (2026-12-05): the compression ledgers (13,994 rows), the 2,025 Wikipedia topics, the 830 labelled fuel-cell books and V3's article names are in the DB (`compression_log`, `wiki_topics`, `fuel_cell_books` (v13), `file_names`). It is the only code that reads `legacy/` (`Paths.legacy_file`); the V2/V3 paths, the bootstrap fallback and `preserve_legacy.py` were removed. **`legacy/` can be deleted.** The 44 fallback book texts then exist only in the DB (back it up).
 
 ## Workflow for new downloads
 
@@ -98,7 +98,7 @@ studyapp search WORDS... [--concept C] [--kind K] [--year-from Y] [--year-to Y] 
 studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons
 studyapp meta <hash|prefix|DOI> [--status unread|reading|read] [--rating 1-5] [--note TEXT]   # owner data, never rebuilt
 studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   # Obsidian vault (default <STUDYAPP_ROOT>/notes)
-studyapp import-legacy                      # legacy/ -> DB: compression ledgers, Wikipedia topics (done once)
+studyapp import-legacy                      # legacy/ -> DB: ledgers, Wikipedia topics, fuel-cell labels, article names (done)
 studyapp stats
 ```
 
@@ -108,7 +108,7 @@ studyapp stats
 
 - Articles: `../articles/<sha256>.pdf` (9,158).
 - Book PDFs: normally on the **external drive `D:\`** (9,355 files; `BOOK_ARCHIVE_DIR` in `.env`). `../Move-Pdf.ps1` moves them out of `../books/`, which is usually empty apart from `_original_names.json`. Ingest needs D:\ connected. `source_path` is always stored as `books/<sha>.pdf`, whichever of the two folders holds the file.
-- V4 data: `data/studyapp_v4.db` (SQLite, WAL), `data/vectors/` (the index). Copies of V2/V3 files: `legacy/`. Both are git-ignored, and the repo has a GitHub remote.
+- V4 data: `data/studyapp_v4.db` (SQLite, WAL), `data/vectors/` (the index). `legacy/` (copies of V2/V3 files, all imported, deletable). All git-ignored, and the repo has a GitHub remote.
 
 ## Setup and tests
 
@@ -121,10 +121,10 @@ pytest                                # `sources` tests use the real data and sk
 
 ## Conventions
 
-- V2/V3 databases are opened read-only (`db.connect_readonly`); V4 never writes to them.
+- Checks and reports that must not write open the DB with `db.connect_readonly`.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v12.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v13.
 - Stages whose output refers to chunk ids (`fts`, `tags`) mark each document with `db.chunk_key` (text hash + `ingested_at`): re-extraction renumbers chunks even when the text is unchanged.
 - Export notes are matched by the `doc_id` / `concept_id` in their frontmatter, so a renamed note moves with the owner's text.
 - A stage fingerprints every input it reads (e.g. `tag`: vocab + vectors fingerprints + a digest of the profiles + its parameters), not only its parent's fingerprint. Files outside the DB that hold concept ids (`data/vectors/concept_profiles.npz`) are checked against `concepts` when loaded.

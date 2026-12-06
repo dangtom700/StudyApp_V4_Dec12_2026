@@ -356,3 +356,21 @@ def test_export_moves_a_renamed_note_with_the_owners_text(library, tmp_path, mon
     assert (vault / "concepts" / "Water Management.md").read_text(encoding="utf-8").endswith("\nwater notes\n")
     assert _broken_links(vault) == []
     assert export_vault(library, vault).renamed == []                     # settled
+
+
+# --- book check (V2's labelled books, imported from the TSV) -------------------
+
+def test_fuel_cell_books_import_and_check(library, tmp_path):
+    from studyapp.index.evaluate import book_check, fuel_cell_concepts, import_fuel_cell_books
+    tsv = tmp_path / "fc.tsv"
+    tsv.write_text("sha256\tcategory\tfc_signal\ttitle\n"
+                   f"{BOOK_FC.upper()}\tfuel-cell + control\t2500\tFuel Cell Handbook\n"
+                   f"{BOOK_CTRL}\tcontrol\t\tPredictive Control\n"
+                   f"{'c3' * 32}\tfuel-cell\t500\tA book not in the library\n", encoding="utf-8")
+    assert import_fuel_cell_books(library, tsv) == 3
+    assert import_fuel_cell_books(library, tsv) == 0                  # idempotent
+    assert import_fuel_cell_books(library, None) == 0
+    assert library.execute("SELECT fc_signal FROM fuel_cell_books WHERE doc_id = ?", (BOOK_CTRL,)).fetchone()[0] is None
+    r = book_check(library, fuel_cell_concepts(library))
+    assert (r.fuel_books, r.fuel_hits, r.control_books, r.control_false) == (1, 1, 1, 0)
+    assert r.tiers[0] == (2000, None, 1, 1)                            # the untagged book is not counted

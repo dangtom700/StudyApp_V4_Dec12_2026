@@ -124,14 +124,31 @@ def fuel_cell_concepts(conn: sqlite3.Connection) -> set[int]:
         "('pemfc', 'sofc', 'dmfc', 'mfc', 'pafc', 'mcfc', 'htpemfc')))")}
 
 
-def book_check(conn: sqlite3.Connection, tsv: Path, fuel_concepts: set[int], top: int = 10) -> BookCheck:
+def import_fuel_cell_books(conn: sqlite3.Connection, tsv: Path | None) -> int:
+    """V2's labelled books (fuel-cell-books-hash-to-title.tsv: sha256, category,
+    fc_signal, title, ...) -> fuel_cell_books. Idempotent. Returns rows added
+    or changed; the caller commits."""
+    if tsv is None or not tsv.is_file():
+        return 0
     with tsv.open(encoding="utf-8", newline="") as f:
-        rows = list(csv.DictReader(f, delimiter="\t"))
+        rows = [(r["sha256"].strip().lower(), r["category"], int(r["fc_signal"]) if r.get("fc_signal") else None,
+                 (r.get("title") or "").strip() or None) for r in csv.DictReader(f, delimiter="\t")]
+    before = conn.total_changes
+    conn.executemany(
+        "INSERT INTO fuel_cell_books(doc_id, category, fc_signal, title) VALUES (?,?,?,?) "
+        "ON CONFLICT(doc_id) DO UPDATE SET category = excluded.category, fc_signal = excluded.fc_signal, "
+        "title = excluded.title WHERE (category, fc_signal, title) IS NOT (excluded.category, excluded.fc_signal, "
+        "excluded.title)", rows)
+    return conn.total_changes - before
+
+
+def book_check(conn: sqlite3.Connection, fuel_concepts: set[int], top: int = 10) -> BookCheck:
+    """Against V2's labelled books (table fuel_cell_books, `studyapp import-legacy`)."""
+    rows = conn.execute("SELECT doc_id, category, fc_signal FROM fuel_cell_books ORDER BY doc_id").fetchall()
     tagged = {d for (d,) in conn.execute("SELECT DISTINCT doc_id FROM doc_concepts")}
     r = BookCheck(0, 0, 0, 0, [])
     by_tier = {t: [0, 0] for t in SIGNAL_TIERS}
-    for row in rows:
-        doc_id = row["sha256"]
+    for doc_id, category, fc_signal in rows:
         if doc_id not in tagged:
             continue
         ranked = {c for (c,) in conn.execute(
@@ -139,10 +156,10 @@ def book_check(conn: sqlite3.Connection, tsv: Path, fuel_concepts: set[int], top
             "WHERE t.doc_id = ? AND t.origin = 'inferred' "
             "ORDER BY t.score * coalesce(s.weight, 1) DESC LIMIT ?", (doc_id, top))}
         has = bool(ranked & fuel_concepts)
-        if "fuel-cell" in row["category"]:
+        if "fuel-cell" in category:
             r.fuel_books += 1
             r.fuel_hits += has
-            signal = int(row.get("fc_signal") or 0)
+            signal = fc_signal or 0
             for lo, hi in SIGNAL_TIERS:
                 if signal >= lo and (hi is None or signal < hi):
                     by_tier[(lo, hi)][0] += has

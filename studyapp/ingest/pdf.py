@@ -15,7 +15,7 @@ pages it spans.
   as soon as it is written, so an interruption loses nothing finished and the
   write lock is never held while PDFs are being read.
 - A PDF that fails to open is reported and left alone: if it had a row (e.g.
-  bootstrap fallback text), that row stays.
+  V2 fallback text), that row stays.
 - A document already extracted from the other corpus's folder (the same file
   in both libraries) is skipped, so each document is extracted once.
 - Extraction runs in worker processes; only the main process writes SQLite.
@@ -237,7 +237,7 @@ def ingest_pdfs(
                 result.hash_mismatch.append(ex.doc_id)
             doi = find_article_doi(ex.pages[0]) if ex.pages else None
             meta = {
-                "kind": "book" if corpus == "books" else provisional_kind(doi, False, len(ex.pages)),
+                "kind": "book" if corpus == "books" else provisional_kind(doi, len(ex.pages)),
                 "title": title_of.get(ex.doc_id),
                 "doi": doi,
                 "source_path": logical_prefix + ex.path.name,

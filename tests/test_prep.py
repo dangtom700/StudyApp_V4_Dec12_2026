@@ -136,6 +136,20 @@ def test_compress_selection_skips_logged_files(v4, source_paths, library):
     assert a not in todo and skipped == 1
 
 
+def test_compress_never_twice_for_a_hash_named_file(v4, source_paths, library):
+    """A hash-named file compressed once is skipped even when its size changed
+    since (236 V2 books were compressed again after V2 logged them)."""
+    folder, a = library["folder"], library["path_a"]
+    (folder / "incoming.pdf").write_bytes(_make_pdf([_words("big", 50)]))
+    v4.executemany("INSERT INTO compression_log VALUES ('t', ?, ?, 1, 12345, 'ebook', 1)",
+                   [(a.name, "compressed"), (a.name, "kept-original"), ("incoming.pdf", "compressed")])
+    todo, skipped = compress_mod.select_files(v4, [folder], library=True, force=False)
+    assert a not in todo and skipped == 1
+    assert folder / "incoming.pdf" in todo          # a download name can recur: size rule only
+    todo, skipped = compress_mod.select_files(v4, [folder], library=True, force=True)
+    assert a in todo and skipped == 0
+
+
 def test_compress_with_real_ghostscript(v4, source_paths, library):
     try:
         gs = compress_mod.find_ghostscript()

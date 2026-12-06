@@ -5,7 +5,6 @@ import pymupdf
 import pytest
 
 from studyapp.corpus.chunk import Chunk, page_span, page_starts
-from studyapp.ingest.bootstrap import bootstrap
 from studyapp.ingest.pdf import PAGE_SEP, ingest_pdfs
 
 DOI = "10.1016/j.jpowsour.2024.234567"
@@ -82,10 +81,13 @@ def test_pages_text_and_chunk_spans(v4, source_paths, article):
 
 def test_title_comes_from_name_map(v4, source_paths, article):
     sha, _ = article
-    source_paths.article_names.write_text(f'{{"{sha}": "Some-Article_2024_JPS.pdf"}}', encoding="utf-8")
+    from studyapp.ingest.names import import_article_names
+    names = source_paths.root / "article_hashes.json"
+    names.write_text(f'{{"{sha}": "Some-Article_2024_JPS.pdf"}}', encoding="utf-8")
+    assert import_article_names(v4, names) == 1 and import_article_names(v4, names) == 0
     _ingest(v4, source_paths)
     assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "Some-Article_2024_JPS"
-    # The name map now lives in V4's database, independent of V3's JSON.
+    # The name map lives in V4's database, independent of V3's JSON.
     assert v4.execute("SELECT count(*) FROM file_names WHERE doc_id = ?", (sha,)).fetchone()[0] == 1
 
 
@@ -125,19 +127,14 @@ def test_scanned_pdf_is_empty_with_pages_but_no_chunks(v4, source_paths):
     assert v4.execute("SELECT count(*) FROM chunks WHERE doc_id = ?", (sha,)).fetchone()[0] == 0
 
 
-def test_fallback_never_overwrites_pdf_text(v4, source_paths, article):
+def test_pdf_text_replaces_page_less_fallback_text(v4, source_paths, article):
     sha, _ = article
-    # Pretend V3 also had this article (page-less text).
-    import sqlite3
-    v3 = sqlite3.connect(source_paths.v3_db)
-    v3.execute("INSERT INTO file_info VALUES (?,?,?,?,?,?)", (DOI, "x", "x", sha, 3, "2026-01-02"))
-    v3.execute("INSERT INTO article_text VALUES (?,?)", (DOI, "page-less text " * 100))
-    v3.commit()
-    v3.close()
-
+    # One of the 44 books whose text came from V2 (no pages), until its PDF turns up.
+    v4.execute("INSERT INTO documents(doc_id, kind, text_status, text_source, ingested_at) "
+               "VALUES (?, 'book', 'ok', 'v2', 'then')", (sha,))
+    v4.execute("INSERT INTO doc_text VALUES (?, 'x', ?)", (sha, "page-less text " * 100))
+    v4.commit()
     _ingest(v4, source_paths)
-    r = bootstrap(v4, source_paths)
-    assert r.has_pdf_text == 1
     assert v4.execute("SELECT text_source FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "pdf"
     assert v4.execute("SELECT count(*) FROM pages WHERE doc_id = ?", (sha,)).fetchone()[0] == 3
 

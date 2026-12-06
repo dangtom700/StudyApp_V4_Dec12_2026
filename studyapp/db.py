@@ -4,9 +4,9 @@ Schema follows ARCHITECTURE.md "Schema (core)", with these additions:
 
 - doc_text: the full text each document's chunks point into (char offsets),
   chunk text = doc_text.text[start:end]. For PDF-extracted documents it is the
-  pages joined by "\\f"; bootstrap documents have no page boundaries.
-- doc_sources: which bootstrap corpus (V2, V3 or both) a document's fallback
-  text came from.
+  pages joined by "\\f"; the 44 books whose text came from V2 (text_source
+  'v2', the removed bootstrap fallback) have no page boundaries.
+- doc_sources: which V2/V3 corpus such a document's fallback text came from.
 - file_names: the original download names (the V2/V3 name maps).
 - documents.text_source / file_size / file_mtime_ns / extract_version.
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -31,7 +31,7 @@ CREATE TABLE documents (
     page_count  INTEGER,
     source_path TEXT,                             -- PDF path relative to STUDYAPP_ROOT
     text_status TEXT NOT NULL CHECK(text_status IN ('ok','empty')),
-    -- 'pdf': extracted here, page by page. 'v2'/'v3': bootstrap fallback, no pages.
+    -- 'pdf': extracted here, page by page. 'v2': the removed V2 fallback, no pages.
     text_source TEXT NOT NULL CHECK(text_source IN ('pdf','v2','v3')),
     file_size       INTEGER,                      -- PDF stamp at extraction: an unchanged
     file_mtime_ns   INTEGER,                      -- file is skipped without being opened
@@ -351,9 +351,21 @@ INSERT INTO build_state(stage, fingerprint)
 SELECT 'concept_id_high', CAST(max(concept_id) AS TEXT) FROM concepts HAVING count(*) > 0;
 """
 
+# v13: V2's hand-picked fuel-cell and control books (the ground truth of
+# `eval --books`), imported from legacy/fuel-cell-books-hash-to-title.tsv by
+# `studyapp import-legacy`. category and fc_signal are V2's keyword counts.
+SCHEMA_V13 = """
+CREATE TABLE fuel_cell_books (
+    doc_id    TEXT PRIMARY KEY,     -- no FK: a book may not be in the library
+    category  TEXT NOT NULL,        -- 'fuel-cell + control', 'control', ...
+    fc_signal INTEGER,
+    title     TEXT
+);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12]
+                         SCHEMA_V12, SCHEMA_V13]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
@@ -380,7 +392,7 @@ def migrate(conn: sqlite3.Connection) -> None:
 
 
 def connect_readonly(db_path: Path) -> sqlite3.Connection:
-    """Open a V2/V3 source database without any chance of writing to it."""
+    """Open a database without any chance of writing to it (checks, reports)."""
     return sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
 
 

@@ -53,7 +53,7 @@ studyapp/
   db.py            schema + migrations + build_state fingerprints (V3 pattern: src/db.py)
   text.py          ONE tokenizer (port of V3 src/modules/word_freq.py:24 + V2 banned_word list)
                    + phrase normalizer for keyword matching
-  ingest/          pdf.py (per-page), bootstrap.py (import V2/V3 text + name maps), identity.py
+  ingest/          pdf.py (per-page), names.py (download names), identity.py
   corpus/          chunk.py, vectors.py (doc/chunk TF-IDF, sparse), fts.py
   vocab/           harvest.py, normalize.py, acronyms.py, cluster.py, hierarchy.py,
                    profiles.py, definitions.py, wikipedia.py

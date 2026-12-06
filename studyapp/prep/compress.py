@@ -7,8 +7,9 @@ Safety, as in V2/V3:
 - The original is replaced only by output that is verified (gs exit 0, %PDF
   header, >= 1 KB, same page count) AND strictly smaller; os.replace is atomic.
 - Every run is logged in compression_log. A file whose current size equals
-  its last logged out_bytes is skipped: compressing twice re-downsamples the
-  images again, and that loss is permanent. The V2/V3 logs are imported once,
+  its last logged out_bytes is skipped, and so is a hash-named file that was
+  ever compressed: compressing twice re-downsamples the images again, and that
+  loss is permanent. The V2/V3 logs were imported (`studyapp import-legacy`),
   so files they already compressed are known.
 
 Default scope is incoming files only (not yet hash-named): they are compressed
@@ -65,12 +66,13 @@ def find_ghostscript() -> str:
 # --- Ledger ---------------------------------------------------------------------
 
 def import_legacy_logs(conn: sqlite3.Connection, paths: Paths) -> int:
-    """Copy the V2/V3 compression CSVs into compression_log, once."""
-    if db.get_fingerprint(conn, IMPORT_STAGE) or paths.legacy_dir is None:
+    """Copy the V2/V3 compression CSVs into compression_log, once (`studyapp import-legacy`)."""
+    ledgers = paths.legacy_file("ledgers")
+    if db.get_fingerprint(conn, IMPORT_STAGE) or ledgers is None:
         return 0
     rows = []
     for name in ("v2_compression_log.csv", "v3_article_compression_log.csv"):
-        path = paths.legacy_dir / "ledgers" / name
+        path = ledgers / name
         if not path.is_file():
             continue
         with open(path, newline="", encoding="utf-8-sig") as f:
@@ -94,6 +96,11 @@ def _last_out_bytes(conn: sqlite3.Connection) -> dict[str, int]:
         "SELECT file, out_bytes FROM compression_log c WHERE rowid = "
         "(SELECT max(rowid) FROM compression_log WHERE file = c.file)"
     ).fetchall())
+
+
+def _ever_compressed(conn: sqlite3.Connection) -> set[str]:
+    """File names with any successful compression in the log."""
+    return {f for (f,) in conn.execute("SELECT DISTINCT file FROM compression_log WHERE status = ?", (COMPRESSED,))}
 
 
 # --- One file ----------------------------------------------------------------------
@@ -180,7 +187,14 @@ class CompressResult:
 
 
 def select_files(conn: sqlite3.Connection, folders: list[Path], library: bool, force: bool) -> tuple[list[Path], int]:
+    """Skipped: a file at the size its last log entry left it, and a hash-named
+    file ever compressed. Its name is its doc_id, so a logged compression was
+    of this very document, even if its size changed since: 236 V2-compressed
+    books were compressed again after V2 logged them, and a size match alone
+    would have compressed them a third time. (An incoming download name can
+    recur for a different file, so it keeps the size rule.)"""
     done = {} if force else _last_out_bytes(conn)
+    ever = set() if force else _ever_compressed(conn)
     todo, skipped = [], 0
     for folder in folders:
         if not folder.is_dir():
@@ -194,7 +208,7 @@ def select_files(conn: sqlite3.Connection, folders: list[Path], library: bool, f
         if library:
             files += sorted(f for f in folder.glob("*.pdf") if is_hash_named(f))
         for f in files:
-            if done.get(f.name) == f.stat().st_size:
+            if done.get(f.name) == f.stat().st_size or (f.name in ever and is_hash_named(f)):
                 skipped += 1
             else:
                 todo.append(f)
@@ -206,7 +220,6 @@ def compress(conn: sqlite3.Connection, paths: Paths, folders: list[Path], *, pre
              force: bool = False, progress=None) -> CompressResult:
     if preset not in PRESETS:
         raise ValueError(f"unknown preset {preset!r}; choose one of {', '.join(PRESETS)}")
-    import_legacy_logs(conn, paths)
     todo, skipped = select_files(conn, folders, library, force)
     # Largest first: keeps every worker busy to the end, and frees the most space soonest.
     todo.sort(key=lambda f: -f.stat().st_size)

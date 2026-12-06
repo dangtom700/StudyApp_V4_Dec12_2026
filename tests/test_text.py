@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import sqlite3
 from pathlib import Path
@@ -36,22 +35,6 @@ def test_tokenize_filters_and_stems():
     assert "zzzz" not in freq and "aaaargh" not in freq   # repeated-character filter
     assert not any(t.isdigit() for t in freq)              # isalpha
     assert "the" not in freq and "however" not in freq     # stopwords
-
-
-def _load_v3_tokenize():
-    path = load_paths().v3_dir / "src" / "modules" / "word_freq.py"
-    if not path.is_file():
-        pytest.skip(f"V3 source not found at {path}")
-    spec = importlib.util.spec_from_file_location("v3_word_freq", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.tokenize
-
-
-@pytest.mark.sources
-def test_tokenize_matches_v3():
-    v3_tokenize = _load_v3_tokenize()
-    assert tokenize(SAMPLE) == v3_tokenize(SAMPLE)
 
 
 @pytest.mark.parametrize("case", sorted(GOLDEN))

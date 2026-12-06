@@ -4,7 +4,6 @@
         dedupe -> compress -> hash -> ingest -> enrich -> vectors   (each also runs alone)
     studyapp ingest articles   extract ../articles/*.pdf page by page
     studyapp ingest books      extract book PDFs (books/, then BOOK_ARCHIVE_DIR) page by page
-    studyapp ingest fallback   import V2/V3 text for documents with no PDF text
     studyapp vectors           tokenize new/changed documents, rebuild the TF-IDF index
     studyapp enrich            article metadata (journal, year, abstract, keywords) + citations
     studyapp query [FILE]      rank books and articles against a prompt (default: PROMPT.txt)
@@ -25,7 +24,6 @@ from pathlib import Path
 from studyapp import db
 from studyapp.config import REPO_DIR, load_paths
 from studyapp.corpus.stats import corpus_counts
-from studyapp.ingest.bootstrap import bootstrap
 from studyapp.corpus.vectors import build_index, index_dir, update_terms
 from studyapp.ingest.pdf import ingest_pdfs
 
@@ -65,24 +63,12 @@ def _ingest_books(conn, paths, args) -> None:
     _ingest_pdfs(conn, paths, args, "books", [paths.books_dir, *([archive] if archive else [])])
 
 
-def _ingest_fallback(conn, paths, args) -> None:
-    r = bootstrap(conn, paths, force=args.force, progress=_progress)
-    print()
-    for w in r.warnings:
-        print(f"warning: {w}", file=sys.stderr)
-    if r.skipped_stage:
-        print("inputs unchanged since the last run: nothing to do (--force to recheck)")
-    else:
-        print(f"inserted {r.inserted:,}, updated {r.updated:,}, re-chunked {r.rechunked:,}, "
-              f"unchanged {r.unchanged:,}, left alone (have PDF text) {r.has_pdf_text:,}")
-
-
 def cmd_ingest(args) -> int:
     paths = load_paths()
     print(f"root: {paths.root}\ndb:   {paths.db}")
     conn = db.connect(paths.db)
     try:
-        {"articles": _ingest_articles, "books": _ingest_books, "fallback": _ingest_fallback}[args.source](conn, paths, args)
+        {"articles": _ingest_articles, "books": _ingest_books}[args.source](conn, paths, args)
         _print_counts(conn)
     finally:
         conn.close()
@@ -226,7 +212,7 @@ def cmd_define(args) -> int:
         if not conn.execute("SELECT 1 FROM concepts WHERE source = 'article' LIMIT 1").fetchone():
             raise SystemExit("no concepts yet -- run `studyapp vocab` first")
         print("scanning every page for definitions (a while on the whole library)...")
-        r = build_definitions(conn, paths.db, directory, paths.v2_wiki_topics, wiki=not args.offline,
+        r = build_definitions(conn, paths.db, directory, None, wiki=not args.offline,
                               force=args.force, jobs=args.jobs, progress=_progress)
     finally:
         conn.close()
@@ -374,10 +360,12 @@ def cmd_eval(args) -> int:
     conn = db.connect(paths.db)
     try:
         if args.books:
+            if not conn.execute("SELECT 1 FROM fuel_cell_books LIMIT 1").fetchone():
+                raise SystemExit("V2's labelled books are not in the database: run `studyapp import-legacy`")
             fuel = fuel_cell_concepts(conn)
             print(f"{len(fuel)} active fuel-cell concepts")
             for top in (10, 30):
-                r = book_check(conn, paths.fuel_cell_books_tsv, fuel, top=top)
+                r = book_check(conn, fuel, top=top)
                 print(f"\ntop {top}:")
                 print(f"  fuel-cell books with a fuel-cell concept: {r.fuel_hits}/{r.fuel_books}")
                 for lo, hi, hits, n in r.tiers:
@@ -807,7 +795,11 @@ def cmd_add(args) -> int:
 def cmd_import_legacy(args) -> int:
     """legacy/ -> the database, so the folder can be deleted: the V2/V3
     compression ledgers (or `compress --library` would compress those files a
-    second time) and V2's Wikipedia topics (read by every `define`)."""
+    second time), V2's Wikipedia topics (read by every `define`), V2's labelled
+    fuel-cell books (`eval --books`) and V3's article name map. The only code
+    that reads legacy/; idempotent."""
+    from studyapp.index.evaluate import import_fuel_cell_books
+    from studyapp.ingest.names import import_article_names
     from studyapp.prep.compress import IMPORT_STAGE, import_legacy_logs
     from studyapp.vocab.define import adopt_topics
     from studyapp.vocab.wikipedia import import_topics
@@ -820,15 +812,22 @@ def cmd_import_legacy(args) -> int:
         n_log = conn.execute("SELECT count(*) FROM compression_log").fetchone()[0]
         print(f"compression ledgers: {rows:,} rows imported" if rows else
               f"compression ledgers: {'already imported' if before else 'none found'} ({n_log:,} rows in compression_log)")
-        topics_dir = paths.v2_wiki_topics
-        changed = import_topics(conn, topics_dir)
+        topics_dir = paths.legacy_file("wiki_topics")
+        changed = import_topics(conn, topics_dir) if topics_dir else 0
         adopted = adopt_topics(conn)
+        books = import_fuel_cell_books(conn, paths.legacy_file("fuel-cell-books-hash-to-title.tsv"))
+        names = import_article_names(conn, paths.legacy_file("article_hashes.json"))
         conn.commit()
-        n_topics = conn.execute("SELECT count(*) FROM wiki_topics").fetchone()[0]
-        print(f"Wikipedia topics: {changed:,} imported or updated from {topics_dir} ({n_topics:,} in the database)"
-              if topics_dir.is_dir() else f"Wikipedia topics: {topics_dir} not found ({n_topics:,} in the database)")
+        count = lambda table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: E731
+        print(f"Wikipedia topics: {changed:,} imported or updated ({count('wiki_topics'):,} in the database)")
         if adopted:
             print("  `define` is still current (it read these same topics)")
+        print(f"labelled fuel-cell books (eval --books): {books:,} imported or updated "
+              f"({count('fuel_cell_books'):,} in the database)")
+        print(f"article download names: {names:,} added "
+              f"({conn.execute('SELECT count(DISTINCT doc_id) FROM file_names WHERE source = ?', ('articles',)).fetchone()[0]:,}"
+              f" articles named in the database)")
+        print("legacy/ is no longer read by anything else: it can be deleted once this has run")
     finally:
         conn.close()
     return 0
@@ -853,10 +852,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("ingest", help="extract text into the corpus")
-    p.add_argument("source", choices=["articles", "books", "fallback"],
+    p.add_argument("source", choices=["articles", "books"],
                    help="articles: PDFs in ARTICLES_DIR; books: PDFs in BOOKS_DIR and "
-                        "BOOK_ARCHIVE_DIR (both page by page); fallback: V2/V3 text for "
-                        "documents with no PDF text")
+                        "BOOK_ARCHIVE_DIR (both page by page)")
     p.add_argument("--force", action="store_true", help="redo every document, even if unchanged")
     p.add_argument("--jobs", type=int, default=0, help="extraction processes (default: CPUs - 1)")
     p.add_argument("--batch", type=int, default=100,
