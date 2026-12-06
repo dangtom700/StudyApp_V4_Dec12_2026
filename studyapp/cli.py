@@ -294,6 +294,8 @@ def _print_article_titles(r, dry_run: bool, show: int) -> None:
     print(f"articles with a cut download name: {verb} {len(r.completed):,} from PDF metadata; "
           f"{r.no_metadata:,} have no metadata title, {len(r.disagree):,} disagree (names kept); "
           f"{r.unchanged:,} unchanged")
+    if r.missing_pdf:
+        print(f"  {r.missing_pdf:,} article PDFs not found in the articles folder: skipped, titles left as they are")
     for _, name, title in r.completed[:show]:
         print(f"  {name[:45]:<45} -> {title[:90]}")
     for doc_id, name, meta in r.disagree[:show]:
@@ -501,7 +503,8 @@ def cmd_search(args) -> int:
         where = f"p.{h.page}" if h.page else f"chunk {h.chunk_seq}"
         refs = "  [only in its references]" if h.in_references else ""
         print(f"\n{i:3}  {KIND_TAG.get(h.kind, h.kind)}  {h.doc_id[:12]}  {display_title(h.title, h.doc_id)[:80]}")
-        print(f"     {where} ({h.n_chunks} matching chunk{'s' if h.n_chunks != 1 else ''}){refs}")
+        count = f"{h.n_chunks}{'+' if r.capped else ''}"        # counted among the capped chunks only
+        print(f"     {where} ({count} matching chunk{'s' if h.n_chunks != 1 or r.capped else ''}){refs}")
         print(f"     \"{h.snippet}\"")
     if r.facets:
         print("\nconcepts in the matching passages (documents):")
@@ -589,7 +592,9 @@ def cmd_export(args) -> int:
             print(f"finding {args.related} related documents per note (slow: about 0.5 s each)...")
             related = lambda d: [x.doc_id for x in recommend(  # noqa: E731
                 conn, index, d, top=args.related, docs=docs, row_of=row_of).recs]
-        pdf_dirs = {"article": paths.articles_dir, "book": paths.book_archive_dir or paths.books_dir}
+        # a book PDF is in ../books until Move-Pdf.ps1 moves it to the archive drive
+        pdf_dirs = {"article": [paths.articles_dir],
+                    "book": [paths.books_dir, *([paths.book_archive_dir] if paths.book_archive_dir else [])]}
         print(f"exporting notes to {out} ...")
         r = export_vault(conn, out, pdf_dirs=pdf_dirs, kinds=kinds, related=related, prune=args.prune,
                          progress=lambda i, n: print(f"  {i:,}/{n:,} notes", flush=True))
@@ -597,6 +602,10 @@ def cmd_export(args) -> int:
         conn.close()
     print("  " + ", ".join(f"{n:,} {folder}" for folder, n in r.notes.items()))
     print(f"  {r.written:,} files written, {r.unchanged:,} unchanged")
+    if r.renamed:
+        print(f"  {len(r.renamed):,} notes moved to a new name (title changed), your text with them")
+        for old, new in r.renamed[:10]:
+            print(f"    {old.name} -> {new.name}")
     for path in r.skipped:
         print(f"  [kept: your file, not overwritten] {path}")
     if r.pruned:

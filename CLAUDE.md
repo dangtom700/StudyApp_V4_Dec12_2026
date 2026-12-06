@@ -4,7 +4,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-05)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 181 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 187 tests). V2 and V3 have been deleted; V4 runs on its own, using `legacy/` for the few files it kept.
 
 | Stage | Module | State |
 |---|---|---|
@@ -122,7 +122,9 @@ pytest                                # `sources` tests use the real data and sk
 - V2/V3 databases are opened read-only (`db.connect_readonly`); V4 never writes to them.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v10.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v11.
+- Stages whose output refers to chunk ids (`fts`, `tags`) mark each document with `db.chunk_key` (text hash + `ingested_at`): re-extraction renumbers chunks even when the text is unchanged.
+- Export notes are matched by the `doc_id` / `concept_id` in their frontmatter, so a renamed note moves with the owner's text.
 - A stage fingerprints every input it reads (e.g. `tag`: vocab + vectors fingerprints + a digest of the profiles + its parameters), not only its parent's fingerprint. Files outside the DB that hold concept ids (`data/vectors/concept_profiles.npz`) are checked against `concepts` when loaded.
 - Owner data (`tag_review`, a concept's `rejected` status, `manual` definitions) is never rewritten by a rebuild, and is applied when reading, so it takes effect without a rebuild.
 - Concept ids are stable across `vocab` rebuilds (an id follows the old concept sharing most labels); an owner's `rejected` status is kept; only `source='article'` concepts are rebuilt. `tag_review` refers to ids, so never renumber concepts.

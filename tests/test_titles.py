@@ -111,3 +111,9 @@ def test_article_titles_complete_cut_names_and_survive_reingest(v4, source_paths
     refresh_titles(v4)                                                     # a name refresh keeps the full title
     ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1, force=True)  # so does re-extraction
     assert title(good) == FULL
+
+    # The PDF moved away: --force must not take the full title back to the cut name.
+    (arts / f"{good}.pdf").rename(source_paths.root / "elsewhere.pdf")
+    r = fill_article_titles(v4, source_paths, force=True)
+    assert r.missing_pdf == 1 and good not in [d for d, _, _ in r.completed] and title(good) == FULL
+    assert v4.execute("SELECT count(*) FROM derived_titles WHERE doc_id = ?", (good,)).fetchone()[0] == 1

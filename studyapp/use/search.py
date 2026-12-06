@@ -36,7 +36,7 @@ class SearchHit:
     kind: str
     title: str | None
     score: float              # -bm25 of the best chunk: higher is better
-    n_chunks: int             # matching chunks among those considered
+    n_chunks: int             # matching chunks among those considered (a lower bound when capped)
     chunk_seq: int
     page: int | None          # the snippet's page
     snippet: str
@@ -88,39 +88,41 @@ def search(conn: sqlite3.Connection, text: str, *, top: int = 20, kind: str | No
     q = fts_query(text)
     if not q:
         return SearchResult(q, [], 0, False)
-    # Kind and year filter in SQL, before the MAX_CHUNKS cap, so that e.g. books
-    # are not crowded out of a common phrase by articles.
-    where, params = ["chunks_fts MATCH ?"], []
-    joins = "JOIN chunks c ON c.chunk_id = f.rowid"
+    # Every filter runs in SQL, before the MAX_CHUNKS cap, so that e.g. books are
+    # not crowded out of a common phrase by articles.
+    joins, join_params = ["JOIN chunks c ON c.chunk_id = f.rowid"], []
+    where, where_params = [], []          # after "chunks_fts MATCH ?"
+    if concept_id is not None:
+        joins.append("JOIN chunk_concepts cc ON cc.chunk_id = f.rowid AND cc.concept_id = ?")
+        join_params.append(concept_id)
     if kind:
-        joins += " JOIN documents d ON d.doc_id = c.doc_id"
+        joins.append("JOIN documents d ON d.doc_id = c.doc_id")
         where.append("d.kind = ?")
-        params.append(kind)
+        where_params.append(kind)
     if year_from is not None or year_to is not None:
-        joins += " JOIN article_meta m ON m.doc_id = c.doc_id"
+        joins.append("JOIN article_meta m ON m.doc_id = c.doc_id")
         if year_from is not None:
             where.append("m.year >= ?")
-            params.append(year_from)
+            where_params.append(year_from)
         if year_to is not None:
             where.append("m.year <= ?")
-            params.append(year_to)
+            where_params.append(year_to)
     sql = (f"SELECT f.rowid, bm25(chunks_fts), c.doc_id, c.seq, c.char_start, c.char_end, c.page_start "
-           f"FROM chunks_fts f {joins} WHERE {' AND '.join(where)} ORDER BY rank LIMIT ?")
+           f"FROM chunks_fts f {' '.join(joins)} WHERE {' AND '.join(['chunks_fts MATCH ?', *where])} "
+           f"ORDER BY rank LIMIT ?")
+    run = lambda query: conn.execute(sql, (*join_params, query, *where_params, MAX_CHUNKS)).fetchall()  # noqa: E731
     try:
-        rows = conn.execute(sql, (q, *params, MAX_CHUNKS)).fetchall()
+        rows = run(q)
     except sqlite3.OperationalError:
         # Looked like FTS5 syntax but isn't (`Note: fuel cell`, an unbalanced quote): plain words.
         q = " ".join(f'"{w}"' for w in _WORD_RE.findall(text))
         if not q:
             return SearchResult(q, [], 0, False)
-        rows = conn.execute(sql, (q, *params, MAX_CHUNKS)).fetchall()
+        rows = run(q)
     capped = len(rows) == MAX_CHUNKS
 
     docs = {d: (k, t, y) for d, k, t, y in _doc_info(conn, {r[2] for r in rows})}
-    if concept_id is not None:
-        tagged = _chunks_with(conn, [r[0] for r in rows], concept_id)
-        rows = [r for r in rows if r[0] in tagged]
-    rows = [r for r in rows if r[2] in docs and _keep(docs[r[2]], kind, year_from, year_to)]
+    rows = [r for r in rows if r[2] in docs]
 
     by_doc: dict[str, list[tuple]] = {}
     for r in rows:
@@ -153,27 +155,6 @@ def _doc_info(conn: sqlite3.Connection, doc_ids: set[str]):
         yield from conn.execute(
             f"SELECT d.doc_id, d.kind, d.title, m.year FROM documents d LEFT JOIN article_meta m USING (doc_id) "
             f"WHERE d.doc_id IN ({','.join('?' * len(part))})", part)
-
-
-def _keep(info: tuple, kind: str | None, year_from: int | None, year_to: int | None) -> bool:
-    k, _, year = info
-    if kind and k != kind:
-        return False
-    if year_from is not None and (year is None or year < year_from):
-        return False
-    if year_to is not None and (year is None or year > year_to):
-        return False
-    return True
-
-
-def _chunks_with(conn: sqlite3.Connection, chunk_ids: list[int], concept_id: int) -> set[int]:
-    out: set[int] = set()
-    for i in range(0, len(chunk_ids), 900):
-        part = chunk_ids[i:i + 900]
-        out.update(c for (c,) in conn.execute(
-            f"SELECT chunk_id FROM chunk_concepts WHERE concept_id = ? AND chunk_id IN ({','.join('?' * len(part))})",
-            [concept_id, *part]))
-    return out
 
 
 def _facets(conn: sqlite3.Connection, chunk_ids: list[int], n: int) -> list[tuple[int, str, int]]:

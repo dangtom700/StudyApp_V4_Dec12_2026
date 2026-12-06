@@ -20,8 +20,9 @@ text.
 The stage (`tag_library`, `studyapp tag`) writes chunk_concepts and
 doc_concepts per document; articles also get their author keywords as
 origin='author' tags. Incremental per document (stage_state 'tags', marked
-with the text hash and the tagging fingerprint: a new vocabulary, profiles
-or parameters retag everything).
+with db.chunk_key and the tagging fingerprint: a re-extracted document, whose
+chunks get new ids, is retagged; a new vocabulary, profiles or parameters
+retag everything).
 """
 from __future__ import annotations
 
@@ -349,15 +350,16 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
     profiles = restrict(load_profiles(index_dir), active)
     fp = _fingerprint(conn, params, profiles)
     rows = conn.execute(
-        "SELECT d.doc_id, t.text_sha256, s.text_sha256 FROM documents d JOIN doc_text t USING (doc_id) "
+        "SELECT d.doc_id, t.text_sha256, d.ingested_at, s.text_sha256 FROM documents d JOIN doc_text t USING (doc_id) "
         "LEFT JOIN stage_state s ON s.doc_id = d.doc_id AND s.stage = ? "
         "WHERE d.text_status = 'ok' ORDER BY d.doc_id", (STAGE,)).fetchall()
-    sha_of, todo = {}, []
-    for doc_id, sha, done in rows:
-        if not force and done == f"{sha}/{fp}":
+    key_of, todo = {}, []       # doc_id -> chunk key (text + ingested_at: chunk ids change on re-extraction)
+    for doc_id, sha, ingested_at, done in rows:
+        key = db.chunk_key(sha, ingested_at)
+        if not force and done == f"{key}/{fp}":
             result.unchanged += 1
         else:
-            sha_of[doc_id] = sha
+            key_of[doc_id] = key
             todo.append(doc_id)
     if not todo:
         if not conn.execute("SELECT 1 FROM concept_stats LIMIT 1").fetchone():
@@ -393,7 +395,7 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
                              "origin) VALUES (?,?,?,?,?,?,?)", rows)
             conn.execute("INSERT INTO stage_state(doc_id, stage, text_sha256) VALUES (?,?,?) "
                          "ON CONFLICT(doc_id, stage) DO UPDATE SET text_sha256 = excluded.text_sha256",
-                         (doc_id, STAGE, f"{sha_of[doc_id]}/{fp}"))
+                         (doc_id, STAGE, f"{key_of[doc_id]}/{fp}"))
         result.tagged += 1
         result.chunk_tags += sum(len(ct) for ct in chunk_tags)
         result.doc_tags += len(rows)

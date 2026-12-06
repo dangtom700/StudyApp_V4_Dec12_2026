@@ -14,13 +14,17 @@ a document and a concept, gets the document's hash prefix.
 
 Every note ends with MARKER. Whatever the owner writes below it is kept on
 every export; everything above it is regenerated. Files are rewritten only
-when their content changes. Notes that are no longer generated (a renamed
-concept, a removed document) are reported; --prune deletes those with nothing
-below the marker, never one the owner wrote in or a file without the marker.
+when their content changes. A note whose title changed (a fuller article
+title, a concept's new spelling, a change of case) is moved to its new name
+first, found by the doc_id / concept_id in its frontmatter, so the owner's text
+moves with it. Notes that are no longer generated (a removed document or
+concept) are reported; --prune deletes those with nothing below the marker,
+never one the owner wrote in or a file without the marker.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from collections import Counter
@@ -43,6 +47,9 @@ CONCEPT_DOCS = 25          # books and articles listed on a concept note, each
 ABSTRACT_MAX = 3000
 _UNSAFE_RE = re.compile(r'[\\/:*?"<>|#^\[\]{}%`\x00-\x1f]')
 _WS_RE = re.compile(r"\s+")
+_KEY_RE = re.compile(r'^(?:doc_id: "(?P<doc>[0-9a-f]{64})"|concept_id: (?P<concept>\d+))$', re.MULTILINE)
+_MOVING = ".studyapp-moving"     # a note between its old and new name (see _follow_renames)
+PdfDirs = dict[str, "Path | list[Path] | None"]
 _WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
@@ -54,6 +61,7 @@ class ExportResult:
     stale: list[Path] = field(default_factory=list)       # no longer generated, kept
     skipped: list[Path] = field(default_factory=list)     # an owner's file (no marker) has the note's name
     pruned: list[Path] = field(default_factory=list)
+    renamed: list[tuple[Path, Path]] = field(default_factory=list)   # (old, new): the note's title changed
 
 
 @dataclass
@@ -167,8 +175,20 @@ def _load_concepts(conn: sqlite3.Connection) -> list[_Concept]:
 
 # --- notes ------------------------------------------------------------------------------
 
+def _pdf_path(dirs: Path | list[Path] | None, doc_id: str) -> Path | None:
+    """The PDF in whichever folder holds it (book PDFs live in ../books or on the
+    archive drive); the last folder when none does (a drive not connected)."""
+    if dirs is None:
+        return None
+    dirs = [dirs] if isinstance(dirs, Path) else [x for x in dirs if x is not None]
+    if not dirs:
+        return None
+    paths = [x.absolute() / f"{doc_id}.pdf" for x in dirs]
+    return next((x for x in paths if x.is_file()), paths[-1])
+
+
 def _doc_note(conn: sqlite3.Connection, d: _Doc, concepts: dict[int, _Concept], docs: dict[str, _Doc],
-              pdf_dirs: dict[str, Path | None], related: list[str]) -> str:
+              pdf_dirs: PdfDirs, related: list[str]) -> str:
     tags = tags_of(conn, d.doc_id)
     author = [t for t in tags if t.origin == "author" and t.concept_id in concepts]
     inferred = [t for t in tags if t.origin in ("inferred", "owner") and t.concept_id in concepts
@@ -185,9 +205,9 @@ def _doc_note(conn: sqlite3.Connection, d: _Doc, concepts: dict[int, _Concept], 
         facts.append(f"{d.pages} pages")
     if d.doi:
         facts.append(f"[doi:{d.doi}](https://doi.org/{quote(d.doi, safe='/:;()')})")
-    folder = pdf_dirs.get(d.kind)
-    if folder is not None:
-        facts.append(f"[PDF]({(folder / f'{d.doc_id}.pdf').resolve().as_uri()})")
+    pdf = _pdf_path(pdf_dirs.get(d.kind), d.doc_id)
+    if pdf is not None:
+        facts.append(f"[PDF]({pdf.as_uri()})")
     out += [" · ".join(facts), ""]
 
     if d.abstract:
@@ -323,6 +343,66 @@ def _owner_tail(path: Path) -> str | None:
     return None if i < 0 else text[i + len(MARKER):]
 
 
+def _note_key(path: Path) -> tuple[str, str] | None:
+    """("doc", doc_id) or ("concept", id) from a note's frontmatter."""
+    try:
+        with path.open(encoding="utf-8") as f:
+            head = f.read(4096).lstrip("﻿").replace("\r\n", "\n")   # an editor may add either
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not head.startswith("---\n"):
+        return None
+    end = head.find("\n---\n", 3)
+    m = _KEY_RE.search(head, 0, end if end > 0 else len(head))
+    if not m:
+        return None
+    return ("doc", m["doc"]) if m["doc"] else ("concept", m["concept"])
+
+
+def _follow_renames(out_dir: Path, wanted: dict[tuple[str, str], Path], result: ExportResult) -> None:
+    """Move each generated note whose name changed to its new name, owner text and all.
+
+    Notes are found by the key in their frontmatter. File names are compared
+    exactly, so a change of case is a rename too (case-insensitive file
+    systems keep the old case when a file is merely rewritten, and the links,
+    which use the new case, then break on GitHub and Linux). Two phases, old
+    name -> temporary -> new name, so names can be swapped and a case-only
+    rename works on Windows. A note whose new name is taken by an owner's file,
+    or by another note with owner text, stays where it is (and shows as stale)."""
+    found: dict[tuple[str, str], list[Path]] = {}
+    for folder in FOLDER.values():
+        d = out_dir / folder
+        for path in sorted([*d.glob("*.md"), *d.glob(f"*{_MOVING}")]):   # also a run stopped mid-move
+            key = _note_key(path)
+            if key is not None:
+                found.setdefault(key, []).append(path)
+    moves: list[tuple[tuple[str, str], Path | None, Path, Path]] = []     # (key, old name, temporary, new name)
+    for key, paths in found.items():
+        target = wanted.get(key)
+        if target is None or any(p.parent == target.parent and p.name == target.name for p in paths):
+            continue
+        old = paths[0]
+        if _owner_tail(old) is None:                 # no marker: not a note this program wrote
+            continue
+        if old.name.endswith(_MOVING):               # left by a stopped run
+            moves.append((key, None, old, target))
+            continue
+        tmp = old.with_name(f".{key[0]}-{key[1][:16]}{_MOVING}")
+        os.replace(old, tmp)
+        moves.append((key, old, tmp, target))
+    for key, old, tmp, target in moves:
+        if target.exists():                          # case-insensitively, on Windows and macOS
+            tail = _owner_tail(target)
+            if tail is None or tail.strip():         # never overwrite someone's text: leave this note be
+                back = old if old is not None and not old.exists() \
+                    else target.with_name(f"{target.stem} ({key[1][:8]}).md")
+                os.replace(tmp, back)
+                continue
+            target.unlink()                          # a generated note with nothing of the owner's
+        os.replace(tmp, target)
+        result.renamed.append((old or tmp, target))
+
+
 def _write(path: Path, content: str, result: ExportResult) -> None:
     try:
         if path.read_text(encoding="utf-8") == content:
@@ -334,10 +414,11 @@ def _write(path: Path, content: str, result: ExportResult) -> None:
     result.written += 1
 
 
-def export_vault(conn: sqlite3.Connection, out_dir: Path, *, pdf_dirs: dict[str, Path | None] | None = None,
+def export_vault(conn: sqlite3.Connection, out_dir: Path, *, pdf_dirs: PdfDirs | None = None,
                  kinds: tuple[str, ...] = ("book", "article"), related=None, prune: bool = False,
                  progress=None) -> ExportResult:
-    """`related(doc_id) -> [doc_id, ...]`, optional, fills each document's Related line."""
+    """`related(doc_id) -> [doc_id, ...]`, optional, fills each document's Related line.
+    pdf_dirs: kind -> folder, or folders to look in for the PDF, in order."""
     result = ExportResult()
     pdf_dirs = pdf_dirs or {}
     concepts_list = _load_concepts(conn)
@@ -355,6 +436,10 @@ def export_vault(conn: sqlite3.Connection, out_dir: Path, *, pdf_dirs: dict[str,
         (obsidian / "app.json").write_text(json.dumps(
             {"useMarkdownLinks": True, "newLinkFormat": "relative", "alwaysUpdateLinks": True}, indent=2),
             encoding="utf-8")
+
+    wanted = {("concept", str(c.concept_id)): out_dir / "concepts" / f"{c.name}.md" for c in concepts_list}
+    wanted.update({("doc", d.doc_id): out_dir / FOLDER[d.kind] / f"{d.name}.md" for d in docs_list})
+    _follow_renames(out_dir, wanted, result)
 
     generated: set[Path] = set()
     total = len(concepts_list) + len(docs_list)

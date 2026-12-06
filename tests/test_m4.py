@@ -38,6 +38,18 @@ def _doc(conn, doc_id, kind, title, pages, doi=None):
         pos += len(page) + 1
 
 
+def _rechunk(conn, doc_id, when):
+    """What re-extraction of unchanged text does: the same chunks under new ids."""
+    rows = conn.execute("SELECT seq, char_start, char_end, page_start, page_end, n_tokens FROM chunks "
+                        "WHERE doc_id = ? ORDER BY seq", (doc_id,)).fetchall()
+    top = conn.execute("SELECT max(chunk_id) FROM chunks").fetchone()[0]
+    conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+    conn.executemany("INSERT INTO chunks(chunk_id, doc_id, seq, char_start, char_end, page_start, page_end, n_tokens) "
+                     "VALUES (?,?,?,?,?,?,?,?)", [(top + 1 + i, doc_id, *r) for i, r in enumerate(rows)])
+    conn.execute("UPDATE documents SET ingested_at = ? WHERE doc_id = ?", (when, doc_id))
+    conn.commit()
+
+
 def _chunk(conn, doc_id, seq):
     return conn.execute("SELECT chunk_id FROM chunks WHERE doc_id = ? AND seq = ?", (doc_id, seq)).fetchone()[0]
 
@@ -118,6 +130,32 @@ def test_fts_is_incremental_and_purges_reingested_chunks(library):
     assert library.execute("SELECT count(*) FROM chunks_fts").fetchone()[0] == 8
 
 
+def test_fts_reindexes_a_reextracted_document_with_unchanged_text(library):
+    build_fts(library)
+    _rechunk(library, BOOK_CTRL, "later")           # same text, new chunk ids
+    r = build_fts(library)
+    assert (r.purged, r.indexed, r.unchanged) == (2, 1, 3)
+    assert {h.doc_id for h in search(library, "receding horizon", kind="book").hits} == {BOOK_FC, BOOK_CTRL}
+
+
+def test_v11_stamps_old_markers_with_ingested_at():
+    import sqlite3
+
+    from studyapp import db
+    conn = sqlite3.connect(":memory:")
+    for script in db.MIGRATIONS[:10]:
+        conn.executescript(script)
+    conn.execute("PRAGMA user_version = 10")
+    conn.execute("INSERT INTO documents(doc_id, kind, text_status, text_source, ingested_at) "
+                 "VALUES ('d', 'book', 'ok', 'pdf', '2026-12-04T10:00')")
+    sha = "f" * 64
+    conn.executemany("INSERT INTO stage_state VALUES ('d', ?, ?)",
+                     [("fts", f"{sha}/v1"), ("tags", f"{sha}/abc"), ("meta", sha)])
+    db.migrate(conn)
+    got = dict(conn.execute("SELECT stage, text_sha256 FROM stage_state"))
+    assert got == {"fts": f"{sha}@2026-12-04T10:00/v1", "tags": f"{sha}@2026-12-04T10:00/abc", "meta": sha}
+
+
 def test_search_best_page_snippet_and_reference_demotion(library):
     build_fts(library)
     r = search(library, "membrane water management")
@@ -136,6 +174,17 @@ def test_search_filters(library):
     assert {h.doc_id for h in search(library, "receding horizon", concept_id=2).hits} == {BOOK_FC, BOOK_CTRL}
     assert search(library, "membrane: water").hits                # looks like a column filter: plain words
     assert not search(library, "zeppelin").hits
+
+
+def test_search_filters_run_before_the_cap(library, monkeypatch):
+    import studyapp.use.search as search_mod
+    build_fts(library)
+    monkeypatch.setattr(search_mod, "MAX_CHUNKS", 2)
+    # Unfiltered, the two best "receding horizon" chunks may both be from one book;
+    # filtered in SQL, it is found anyway.
+    r = search(library, "receding horizon", concept_id=2)
+    assert {h.doc_id for h in r.hits} == {BOOK_FC, BOOK_CTRL} and r.capped
+    assert search(library, "membrane", concept_id=4).hits == []    # tagged nowhere
 
 
 # --- concept pages ------------------------------------------------------------------
@@ -209,6 +258,7 @@ def test_export_writes_linked_notes(library, tmp_path):
     assert "Broader: [Fuel cell](../concepts/Fuel%20cell.md)" in pem
     art = (vault / "articles" / "Water management in PEM fuel cells a review of the recent literat….md").read_text(encoding="utf-8")
     assert "## Author keywords" in art and "[PDF](file:" in art and "## Cited by (in your library)" in art
+    assert "/articles/" + ART_FC in art
     book = (vault / "books" / "Fuel Cell Handbook.md").read_text(encoding="utf-8")
     assert "(from p. 3)" in book and "Fuel cell" not in book.split("## Concepts")[1]   # inherited tags left out
     assert (vault / ".obsidian" / "app.json").exists()
@@ -224,8 +274,10 @@ def test_export_keeps_owner_text_and_rewrites_only_changes(library, tmp_path):
     assert again.written == 0 and again.unchanged > 0
     library.execute("UPDATE documents SET title = 'Predictive Control' WHERE doc_id = ?", (BOOK_FC,))   # a clash now
     library.commit()
-    export_vault(library, vault)
-    text = note.read_text(encoding="utf-8")
+    r = export_vault(library, vault)
+    moved = vault / "books" / f"Predictive Control ({BOOK_CTRL[:8]}).md"    # the note follows its book
+    assert (note, moved) in r.renamed and not note.exists()
+    text = moved.read_text(encoding="utf-8")
     assert text.count(MARKER) == 1 and text.endswith("\nMy summary: chapter 3 is the useful one.\n")
 
 
@@ -258,3 +310,49 @@ def test_cli_turns_a_quoted_group_into_a_phrase():
     assert _search_text(["cathode flooding", "model"]) == '"cathode flooding" model'
     assert _search_text(["pem*", "OR", "sofc"]) == "pem* OR sofc"
     assert _search_text(['"already quoted" here']) == '"already quoted" here'
+
+
+def test_export_links_the_pdf_where_it_is(library, tmp_path):
+    books, archive = tmp_path / "incoming", tmp_path / "archive"
+    books.mkdir()
+    archive.mkdir()
+    (books / f"{BOOK_FC}.pdf").write_bytes(b"%PDF")      # not moved to the archive yet
+    vault = tmp_path / "notes"
+    export_vault(library, vault, pdf_dirs={"book": [books, archive]})
+    fc = (vault / "books" / "Fuel Cell Handbook.md").read_text(encoding="utf-8")
+    ctrl = (vault / "books" / "Predictive Control.md").read_text(encoding="utf-8")
+    assert (books / f"{BOOK_FC}.pdf").absolute().as_uri() in fc
+    assert (archive / f"{BOOK_CTRL}.pdf").absolute().as_uri() in ctrl     # in neither: the archive drive
+
+
+def test_export_moves_a_renamed_note_with_the_owners_text(library, tmp_path, monkeypatch):
+    import os
+    vault = tmp_path / "notes"
+    export_vault(library, vault)
+    old = vault / "articles" / "Water management in PEM fuel cells a review of the recent literat….md"
+    old.write_text(old.read_text(encoding="utf-8") + "\nmy notes on the review\n", encoding="utf-8")
+    concept = vault / "concepts" / "Water management.md"
+    concept.write_text(concept.read_text(encoding="utf-8") + "\nwater notes\n", encoding="utf-8")
+
+    # A fuller title for the article; a change of case only for the concept.
+    library.execute("UPDATE documents SET title = 'Water management in PEM fuel cells: a review' WHERE doc_id = ?", (ART_FC,))
+    library.commit()
+    from studyapp.use import export_obsidian
+    orig = export_obsidian._load_concepts
+
+    def load(conn):                                   # as if the authors' commonest spelling changed
+        out = orig(conn)
+        for c in out:
+            if c.concept_id == 4:
+                c.label = "Water Management"
+        return out
+    monkeypatch.setattr(export_obsidian, "_load_concepts", load)
+    r = export_vault(library, vault, prune=True)
+    new = vault / "articles" / "Water management in PEM fuel cells a review.md"
+    assert new.read_text(encoding="utf-8").endswith("\nmy notes on the review\n")
+    assert not old.exists() and r.stale == [] and len(r.renamed) == 2
+    assert "Water Management.md" in os.listdir(vault / "concepts")       # the case on disk, not just the name
+    assert "Water management.md" not in os.listdir(vault / "concepts")
+    assert (vault / "concepts" / "Water Management.md").read_text(encoding="utf-8").endswith("\nwater notes\n")
+    assert _broken_links(vault) == []
+    assert export_vault(library, vault).renamed == []                     # settled

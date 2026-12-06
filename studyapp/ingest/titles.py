@@ -111,9 +111,10 @@ ARTICLE_TITLES_VERSION = 1      # part of the stage marker: bump to re-read ever
 @dataclass
 class ArticleTitleResult:
     completed: list[tuple[str, str, str]] = field(default_factory=list)   # (doc_id, download name, full title)
-    no_metadata: int = 0           # no usable Title field, or no PDF: the download name stays
+    no_metadata: int = 0           # no usable Title field: the download name stays
     disagree: list[tuple[str, str, str]] = field(default_factory=list)    # (doc_id, name, metadata title)
     unchanged: int = 0             # read before, text unchanged
+    missing_pdf: int = 0           # PDF not in the articles folder: skipped, title left as it is
 
 
 def fill_article_titles(conn: sqlite3.Connection, paths: Paths, *, force: bool = False, dry_run: bool = False,
@@ -147,7 +148,12 @@ def fill_article_titles(conn: sqlite3.Connection, paths: Paths, *, force: bool =
             todo.append((doc_id, name, marker))
     for i, (doc_id, name, marker) in enumerate(todo, 1):
         path = paths.articles_dir / f"{doc_id}.pdf"
-        meta = _pdf_meta_title(path) if path.is_file() else None
+        if not path.is_file():
+            # Moved, or another machine: nothing to read, so nothing to change;
+            # no marker either, so the next run with the PDF present reads it.
+            result.missing_pdf += 1
+            continue
+        meta = _pdf_meta_title(path)
         full = meta if meta and completes(name, meta) else None
         if full:
             result.completed.append((doc_id, name, full))

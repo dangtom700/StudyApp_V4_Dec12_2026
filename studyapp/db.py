@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -323,8 +323,22 @@ CREATE VIRTUAL TABLE chunks_fts USING fts5(
 );
 """
 
+# v11: per-document markers of stages built on chunk ids (fts, tags) also
+# record documents.ingested_at (db.chunk_key): re-extraction rewrites a
+# document's chunks with new ids even when its text is unchanged. Markers
+# written before v11 are stamped with the current ingested_at, i.e. taken as
+# built on the current chunks: true for this library, where nothing was
+# re-extracted after `tag` and `fts` last ran (2026-12-05).
+SCHEMA_V11 = """
+UPDATE stage_state
+SET text_sha256 = substr(text_sha256, 1, 64) || '@' ||
+                  (SELECT d.ingested_at FROM documents d WHERE d.doc_id = stage_state.doc_id) ||
+                  substr(text_sha256, 65)
+WHERE stage IN ('fts', 'tags') AND instr(text_sha256, '@') = 0;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10]
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
@@ -353,6 +367,13 @@ def migrate(conn: sqlite3.Connection) -> None:
 def connect_readonly(db_path: Path) -> sqlite3.Connection:
     """Open a V2/V3 source database without any chance of writing to it."""
     return sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+
+
+def chunk_key(text_sha256: str, ingested_at: str) -> str:
+    """What a stage built on a document's chunks depends on: its text and its
+    chunk ids. Ingest rewrites the chunks (new ids) on every re-extraction,
+    even of unchanged text, and stamps ingested_at when it does."""
+    return f"{text_sha256}@{ingested_at}"
 
 
 def get_fingerprint(conn: sqlite3.Connection, stage: str) -> str | None:

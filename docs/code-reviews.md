@@ -4,6 +4,25 @@ Findings from code reviews, what each one would have broken, and how it was reso
 Newest first. Severity: **important** = a bug introduced by the reviewed change;
 **pre-existing** = already there; **nit** = minor.
 
+## 2026-12-05: M4 search, concept pages, recommendations, Obsidian export; article titles
+
+Reviewed: commit 5890f43 (M4) plus the uncommitted changes (FTS search filters, full article titles,
+CLI). Findings 1–3 and suggestions 1–4 were fixed the same day. Tests: 187 passed. Schema v11.
+
+| # | Severity | Where | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | important | `corpus/fts.py` `build_fts` | The marker was the text hash only. Re-extraction rewrites a document's chunks under new ids even when its text is unchanged, so `fts` purged the old rows and then skipped the document as unchanged. It stayed unsearchable for good (reproduced: `unchanged=1, purged=1`, 0 rows). | The marker is `db.chunk_key` (text hash `@` `ingested_at`, which ingest stamps whenever it rechunks) plus `FTS_VERSION`. Migration v11 stamps existing markers (nothing had been re-extracted since `fts` ran): all 18,557 stay current. |
+| 2 | pre-existing | `index/tagger.py` `tag_library` | Same cause: re-extraction cascade-deletes `chunk_concepts` with the old chunks, and the document was skipped as unchanged, keeping its document tags but losing every chunk tag ("where it starts", facets, `--concept`). | Marker `chunk_key/fingerprint`; covered by v11 too. |
+| 3 | important | `use/export_obsidian.py` | Notes were found by file name only. A title change (a fuller article title, a concept's new spelling) wrote a new note and left the owner's text in a stale one. A change of case only kept the old case on disk (case-insensitive file system), so links using the new case broke on GitHub and Linux. | `_follow_renames`: before writing, each note is found by the `doc_id` / `concept_id` in its frontmatter and moved to its new name (compared exactly, so case counts). Two phases through a temporary name, so swaps and case-only renames work on Windows. A target held by an owner's file, or by another note with owner text, is never overwritten. `ExportResult.renamed`. Live vault: 0 to move. |
+| S1 | nit | `use/search.py` | `--concept` filtered after the 3,000-chunk cap, so a common word could return nothing for a concept that has matches. | A `JOIN chunk_concepts` in the SQL, like `--kind` and `--year`. |
+| S2 | nit | `cli.py` `search` | Per-document match counts were lower bounds when the cap was hit, with no sign of it. | Shown as `N+` when capped. |
+| S3 | nit | `ingest/titles.py` `fill_article_titles` | With `--force`, an article whose PDF wasn't found (moved, another machine) was treated as having no metadata: its full title went back to the cut download name. | Skipped and counted (`missing_pdf`), title and marker untouched. |
+| S4 | nit | `use/export_obsidian.py`, `cli.py` | Book PDF links always pointed at the archive drive, also for books still in `../books` waiting for `Move-Pdf.ps1`. | `pdf_dirs` takes folders in order; the link goes to the one holding the file, else the last (the drive, when disconnected). |
+
+**Lesson:** an incremental marker must cover everything the stage's output points at, not
+just the text it read. Chunk ids are such an input: a rebuild upstream that keeps the text
+but renumbers rows invalidates every row-keyed derivative.
+
 ## 2026-12-04 (2): M3 tagger, rollup, review queue; M2 rerun changes
 
 Reviewed: `studyapp/index/` (tagger, rollup, evaluate, review), the `define` and `vocab`

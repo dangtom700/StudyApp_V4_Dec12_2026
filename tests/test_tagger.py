@@ -154,6 +154,29 @@ def test_tag_library_end_to_end(tagged_library):
     assert all(p.concept_id != mpc or p.doc_id != "b" * 64 for p in review_queue(conn, band=(0, 99)))
 
 
+def test_a_reextracted_document_is_retagged(tagged_library):
+    conn, db_path, index_dir = tagged_library
+    tag_library(conn, db_path, index_dir, jobs=1)
+    book = "b" * 64
+    before = conn.execute("SELECT count(*) FROM chunk_concepts JOIN chunks USING (chunk_id) WHERE doc_id = ?",
+                          (book,)).fetchone()[0]
+    assert before > 0
+    # Re-extraction of unchanged text: new chunk ids (the tags on the old ones go with them).
+    rows = conn.execute("SELECT seq, char_start, char_end, page_start, page_end, n_tokens FROM chunks "
+                        "WHERE doc_id = ? ORDER BY seq", (book,)).fetchall()
+    top = conn.execute("SELECT max(chunk_id) FROM chunks").fetchone()[0]
+    conn.execute("DELETE FROM chunks WHERE doc_id = ?", (book,))
+    conn.executemany("INSERT INTO chunks(chunk_id, doc_id, seq, char_start, char_end, page_start, page_end, n_tokens) "
+                     "VALUES (?,?,?,?,?,?,?,?)", [(top + 1 + i, book, *r) for i, r in enumerate(rows)])
+    conn.execute("UPDATE documents SET ingested_at = 'later' WHERE doc_id = ?", (book,))
+    conn.commit()
+    r = tag_library(conn, db_path, index_dir, jobs=1)
+    assert (r.tagged, r.unchanged) == (1, 3)
+    after = conn.execute("SELECT count(*) FROM chunk_concepts JOIN chunks USING (chunk_id) WHERE doc_id = ?",
+                         (book,)).fetchone()[0]
+    assert after == before
+
+
 def test_one_word_labels_give_no_hits_but_acronyms_do():
     lex = Lexicon([("control", 1, "pref"), ("model predictive control", 2, "pref"), ("mpc", 2, "acronym")])
     assert lex.count("Control of the plant: model predictive control (MPC) and more control.") == {2: 2}
