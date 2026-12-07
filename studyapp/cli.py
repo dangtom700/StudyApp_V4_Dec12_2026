@@ -10,11 +10,12 @@
     studyapp profiles          M2 concept profiles + Wikipedia concepts (~3 min; all `tag` needs)
     studyapp define            M2 mined definitions + Wikipedia leads (~25 min; runs profiles first)
     studyapp tag               M3 concept tags per chunk and document
+    studyapp related           M4 recommendation candidates per document, stored (~5 min)
     studyapp query [FILE]      rank books and articles against a prompt (default: PROMPT.txt)
     studyapp cite HASH         what a document cites, and what cites it, in the library
     studyapp missing           papers the library cites most but doesn't have
     studyapp search WORDS      full-text search (after `studyapp fts`), best page per document
-    studyapp recommend HASH    documents to read next, with the reasons
+    studyapp recommend HASH    documents to read next, with the reasons (from `related`)
     studyapp export            Obsidian vault: concept, book and article notes
     studyapp import-legacy     copy what V4 still reads from legacy/ into the database (once)
     studyapp stats             corpus counts
@@ -379,6 +380,28 @@ def cmd_tag(args) -> int:
     return 0
 
 
+def cmd_related(args) -> int:
+    from studyapp.index.related import MAX_PER_KIND, MIN_SCORE, build_related
+    from studyapp.use.query import load_index
+
+    paths = load_paths()
+    directory = index_dir(paths.db)
+    if not (directory / "doc_tfidf.npz").exists():
+        raise SystemExit("no index yet -- run `studyapp vectors` first")
+    conn = db.connect(paths.db)
+    try:
+        print(f"scoring related documents (score >= {MIN_SCORE}, at most {MAX_PER_KIND} books "
+              f"and {MAX_PER_KIND} articles each)...")
+        r = build_related(conn, load_index(directory), force=args.force, progress=_progress)
+    finally:
+        conn.close()
+    if r.skipped:
+        print("  current: nothing changed since the last build (--force rebuilds)")
+    else:
+        print(f"\n  {r.seeds:,} documents, {r.rows:,} stored pairs, {r.seconds / 60:.1f} min")
+    return 0
+
+
 def cmd_eval(args) -> int:
     from studyapp.index.evaluate import book_check, evaluate, fuel_cell_concepts, grid, holdout_signals
     from studyapp.index.tagger import Params
@@ -530,20 +553,18 @@ def cmd_search(args) -> int:
 
 def cmd_recommend(args) -> int:
     from studyapp.use.display import display_title
-    from studyapp.use.query import load_index
     from studyapp.use.recommend import recommend
 
-    paths = load_paths()
-    conn = db.connect(paths.db)
+    conn = db.connect_readonly(load_paths().db)
     try:
         doc_id = _resolve_doc(conn, args.doc)
         kind, title = conn.execute("SELECT kind, title FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
-        directory = index_dir(paths.db)
-        index = load_index(directory) if (directory / "doc_tfidf.npz").exists() else None
-        r = recommend(conn, index, doc_id, top=args.top, kind=args.kind, include_read=args.include_read)
+        r = recommend(conn, doc_id, top=args.top, kind=args.kind, include_read=args.include_read)
     finally:
         conn.close()
     print(f"{KIND_TAG.get(kind, kind)}  {doc_id}\n  {display_title(title, doc_id)}")
+    if r.stale:
+        print("  (the library changed since these were computed: `studyapp related` brings them up to date)")
     if r.seed_concepts:
         print("  concepts: " + "; ".join(r.seed_concepts[:8]))
     for i, x in enumerate(r.recs, 1):
@@ -600,14 +621,17 @@ def cmd_export(args) -> int:
     try:
         related = None
         if args.related:
-            from studyapp.use.query import load_index
-            from studyapp.use.recommend import recommend
-            index = load_index(index_dir(paths.db))
-            docs = {d: (k, t) for d, k, t in conn.execute("SELECT doc_id, kind, title FROM documents")}
-            row_of = {d: i for i, d in enumerate(index.doc_ids)}
-            print(f"finding {args.related} related documents per note (slow: about 0.5 s each)...")
-            related = lambda d: [x.doc_id for x in recommend(  # noqa: E731
-                conn, index, d, top=args.related, docs=docs, row_of=row_of).recs]
+            from studyapp.index.related import is_current
+            from studyapp.use.recommend import NoRecommendations, recommend
+            if not is_current(conn):
+                print("note: the stored recommendations predate the last library change (or were never built): "
+                      "run `studyapp related` first for up-to-date Related sections")
+
+            def related(d: str) -> list[str]:
+                try:
+                    return [x.doc_id for x in recommend(conn, d, top=args.related, check_stale=False).recs]
+                except NoRecommendations:       # added since the last `related`
+                    return []
         # a book PDF is in ../books until Move-Pdf.ps1 moves it to the archive drive
         pdf_dirs = {"article": [paths.articles_dir],
                     "book": [paths.books_dir, *([paths.book_archive_dir] if paths.book_archive_dir else [])]}
@@ -873,7 +897,7 @@ def cmd_stats(args) -> int:
 # stay usable while one runs; SQLite's busy timeout covers those.
 LOCKED_COMMANDS = frozenset({
     "add", "dedupe", "compress", "hash", "ingest", "enrich", "vectors", "titles", "sweep",
-    "vocab", "profiles", "define", "tag", "eval", "fts", "export", "import-legacy",
+    "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "import-legacy",
 })
 
 
@@ -949,6 +973,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--jobs", type=int, default=4, help="worker processes")
     p.set_defaults(func=cmd_tag)
 
+    p = sub.add_parser("related", help="score and store every document's recommendation candidates (M4; ~5 min)")
+    p.add_argument("--force", action="store_true", help="rebuild even if nothing changed")
+    p.set_defaults(func=cmd_related)
+
     p = sub.add_parser("eval", help="measure the tagger: article hold-out (P@5, R@10) or the fuel-cell book check")
     p.add_argument("--share", type=float, default=0.2, help="share of articles hidden")
     p.add_argument("--seed", type=int, default=0)
@@ -992,7 +1020,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--year-to", type=int, help="only articles up to this year")
     p.set_defaults(func=cmd_search)
 
-    p = sub.add_parser("recommend", help="documents to read next, from one you have (concepts, text, citations)")
+    p = sub.add_parser("recommend", help="documents to read next, from one you have (stored by `studyapp related`)")
     p.add_argument("doc", help="file hash (or a unique prefix of it), or a DOI")
     p.add_argument("--top", type=int, default=10)
     p.add_argument("--kind", choices=["book", "article"])
@@ -1009,7 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("export", help="write an Obsidian vault: concept, book and article notes (M4)")
     p.add_argument("--out", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
     p.add_argument("--no-articles", action="store_true", help="books and concepts only")
-    p.add_argument("--related", type=int, default=0, help="add N recommended documents to each note (slow)")
+    p.add_argument("--related", type=int, default=0, help="add N recommended documents to each note (from `studyapp related`)")
     p.add_argument("--prune", action="store_true", help="delete notes no longer generated that you didn't write in")
     p.set_defaults(func=cmd_export)
 
@@ -1057,6 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     from studyapp.runlock import Busy, stage_lock
     from studyapp.use.query import IndexIncomplete
+    from studyapp.use.recommend import NoRecommendations
     from studyapp.vocab.define import NoTopics
     try:
         if args.command in LOCKED_COMMANDS:
@@ -1064,7 +1093,7 @@ def main(argv: list[str] | None = None) -> int:
             with stage_lock(load_paths().db, " ".join(words)):
                 return args.func(args)
         return args.func(args)
-    except (IndexIncomplete, NoTopics, Busy) as e:     # the message says what to do
+    except (IndexIncomplete, NoTopics, NoRecommendations, Busy) as e:     # the message says what to do
         print(f"error: {e}", file=sys.stderr)
         return 1
 

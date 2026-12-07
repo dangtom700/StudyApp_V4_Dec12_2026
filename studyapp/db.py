@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -363,9 +363,31 @@ CREATE TABLE fuel_cell_books (
 );
 """
 
+# v14: stored recommendations (`studyapp related`, index/related.py). Each
+# document's best candidates per kind, above a score floor, so `recommend` and
+# `export --related` read rows instead of scoring the library on demand.
+# Documents are numbered (related_docs) to keep the ~1 M rows small: two
+# 64-character doc_ids per row would make the table about five times bigger.
+SCHEMA_V14 = """
+CREATE TABLE related_docs (
+    num    INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused, stable across rebuilds
+    doc_id TEXT NOT NULL UNIQUE REFERENCES documents(doc_id) ON DELETE CASCADE
+);
+CREATE TABLE doc_related (
+    seed      INTEGER NOT NULL,          -- related_docs.num of the document recommended from
+    other     INTEGER NOT NULL,          -- related_docs.num of the candidate
+    score     REAL NOT NULL,             -- library-only blend; ratings and read status apply when reading
+    text_cos  REAL NOT NULL,
+    concepts  REAL NOT NULL,             -- weighted share of the seed's concepts the candidate has
+    cites     INTEGER NOT NULL,          -- bit 1: the seed cites it; bit 2: it cites the seed
+    near_copy INTEGER NOT NULL DEFAULT 0,   -- text_cos >= 0.98: a possible duplicate, never recommended
+    PRIMARY KEY (seed, other)
+) WITHOUT ROWID;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12, SCHEMA_V13]
+                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

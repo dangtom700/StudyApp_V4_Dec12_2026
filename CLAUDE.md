@@ -4,7 +4,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-06)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported; 191 tests). V2 and V3 have been deleted and everything V4 kept from them is in the DB; `legacy/` was deleted (2026-12-05).
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported, recommendations stored; 203 tests). V2 and V3 have been deleted and everything V4 kept from them is in the DB; `legacy/` was deleted (2026-12-05).
 
 | Stage | Module | State |
 |---|---|---|
@@ -25,7 +25,7 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | M3 tagging | `index/` (tagger, rollup, evaluate, review) | **Done**: all 19,022 documents (retagged 2026-12-06); 6.1 M chunk tags, 549k inferred + 18.6k author document tags. Measured 2026-12-05, not rerun: article hold-out: **P@5 0.248** (ceiling 0.472: hidden articles have ~2 active-concept keywords; target 0.4), **R@10 0.655**. Book check (`eval --books`, 23 fuel-cell concepts): fuel-cell books with V2 signal ≥2000 have one in their top 10 in **26/31** (top 30: 30/31); control books 9/705 false positives. `REVIEW_BANDS` calibrated. 16 min for the library with `--jobs 10` (2026-12-06) |
 | M4 search | `corpus/fts.py`, `use/search.py` | **Done** (2026-12-05): 18,557 documents, 1,271,321 chunks, ~55 min; contentless FTS5 (schema v10) added 2.1 GB. 2026-12-06: 465 new documents (9,573 chunks) indexed in 5.5 min; DB 24.5 GB. A search takes a few seconds including conda start-up. A quoted argument is a phrase. BM25 per chunk, best page and sentence per document, concept facets, `--concept/--kind/--year` filters; a document matching only in its reference list ranks last |
 | M4 concept pages | `use/concepts.py` | `studyapp concept` lists top books and articles (with page, author keyword / via narrower), owner verdicts applied |
-| M4 recommendations | `use/recommend.py` | Built; tried on real data (read-only): text cosine + shared concepts (IDF-weighted) + citations, ratings from `user_meta`, MMR, read documents skipped, near-copies listed apart. ~0.8 s per seed |
+| M4 recommendations | `index/related.py`, `use/recommend.py` | **Done, stored** (2026-12-06, schema v14): `studyapp related` scores every pair on text cosine + shared concepts (IDF-weighted) + citations and stores, per document and kind, the best **30 scoring ≥ 0.25** in `doc_related`: **996,761 pairs** (320 near-copy) in **3.7 min**; a rerun on an unchanged library says "current" in seconds. `recommend` only reads: ~4 ms per seed (~0.2 s with the staleness check), against ~0.4 s plus a 128 MB index load before. Ratings, read status and MMR are applied when reading. Top-10s agree **91%** with the old live code (50 seeds). `export --related 10` took 11.4 min for the whole vault (was ~3 h on top of the export) |
 | M4 Obsidian export | `use/export_obsidian.py` | **Done**: `<STUDYAPP_ROOT>/notes` (= `../notes`), 4,310 concept + 9,425 book + 9,597 article notes (2026-12-06, 12.5 min); 427k links, 0 broken, 0 orphans as of 2026-12-05. Relative markdown links, aliases in frontmatter, owner text below the marker kept, unchanged files not rewritten |
 | M5 (lazy re-extraction, ISBN, …) | | Not started |
 
@@ -54,6 +54,7 @@ Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.m
 - **Books and articles score on different scales:** median inferred-tag score 0.60 for books vs 1.40 for articles (books' coverage fractions are smaller), so thresholds on raw scores need one value per kind (`REVIEW_BANDS`: each kind's p75–p90). Agreement with author keywords rises steadily with the score, with no knee to cut at.
 - **Dedupe's fuzzy tier compares a long download with thousands of books:** its ±2% length band is on canonical text cut at 20,000 words, which every book reaches. Library sketches built on first use made the first `add` after the library build run for tens of minutes; `update_fingerprints` now builds the sketch with the text hash (a one-time backfill of rows without one, with progress, at the start of dedupe).
 - **A content digest must not depend on row order:** the tag fingerprint hashed the profile matrix row by row. When the topics moved from files (`sorted(glob)`, case-insensitive on Windows) to `wiki_topics` (`ORDER BY title`), identical profiles got a new digest and would have retagged the library (~21 min) for nothing. `profiles.digest` now sorts rows by concept id.
+- **Live recommendations didn't scale:** scoring one seed against the library cost ~0.4 s (the text product alone 0.2 s, the concept SQL 0.17 s), so `export --related 10` took ~3 h per run and nothing was reused. In blocks of 500 seeds the same products cost ~10 ms per document. Hence `related` stores candidates and `recommend` reads them. With the 0.25 floor, a citation alone (0.15) no longer makes a candidate; a pair also needs shared text or concepts.
 - **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
 
 ## V2 and V3 were deleted (owner, 2026-12-04)
@@ -70,7 +71,7 @@ V4 runs on its own. Everything it needed from them:
 
 Drop new PDFs into `../articles/` or `../books/` under their download names. Anything not yet named `<sha256>.pdf` is "incoming".
 
-**Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → profiles → tag → fts → define → export → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
+**Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → profiles → tag → related → fts → define → export → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
 
 Or stage by stage:
 
@@ -93,12 +94,13 @@ studyapp profiles [--force]                 # M2: concept profiles + Wikipedia c
 studyapp define [--force] [--offline]       # M2: mined definitions, Wikipedia fallback (~25 min; runs profiles first)
 studyapp concept <label|acronym>            # a concept's definitions, labels, broader/narrower/related, top books and articles
 studyapp tag [--force]                      # M3: concept tags per chunk and per document (after profiles, ~21 min)
+studyapp related [--force]                  # M4: store every document's recommendation candidates (after tag, ~5 min)
 studyapp eval [--grid] | --books            # M3: article hold-out P@5/R@10, or V2's fuel-cell book check
 studyapp tags <hash|prefix|DOI>             # a document's tags, where each starts
 studyapp review [accept|reject <hash> <concept>]   # doubtful tags; verdicts survive every rebuild
 studyapp fts [--force]                      # M4: full-text index over chunk text (incremental)
 studyapp search WORDS... [--concept C] [--kind K] [--year-from Y] [--year-to Y] [--top N]   # exact words/"phrases"/FTS5 syntax
-studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons
+studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons (reads `related`)
 studyapp meta <hash|prefix|DOI> [--status unread|reading|read] [--rating 1-5] [--note TEXT]   # owner data, never rebuilt
 studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   # Obsidian vault (default <STUDYAPP_ROOT>/notes)
 studyapp import-legacy                      # legacy/ -> DB: ledgers, Wikipedia topics, fuel-cell labels, article names (done; folder deleted)
@@ -127,7 +129,7 @@ pytest                                # `sources` tests use the real data and sk
 - Checks and reports that must not write open the DB with `db.connect_readonly`.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v13.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v14.
 - Stages whose output refers to chunk ids (`fts`, `tags`) mark each document with `db.chunk_key` (text hash + `ingested_at`): re-extraction renumbers chunks even when the text is unchanged.
 - Export notes are matched by the `doc_id` / `concept_id` in their frontmatter, so a renamed note moves with the owner's text.
 - A stage fingerprints every input it reads (e.g. `tag`: vocab + vectors fingerprints + a digest of the profiles + its parameters), not only its parent's fingerprint. Files outside the DB that hold concept ids (`data/vectors/concept_profiles.npz`) are checked against `concepts` when loaded.
@@ -135,6 +137,7 @@ pytest                                # `sources` tests use the real data and sk
 - Concept ids are stable across `vocab` rebuilds (an id follows the old concept sharing most labels); an owner's `rejected` status is kept; only `source='article'` concepts are rebuilt. `tag_review` refers to ids, so never renumber concepts. New ids come from `db.new_concept_ids` (a high-water mark in `build_state`), so a deleted concept's id is never reused.
 - A stage reads its inputs from the DB, not from folders that can be deleted (`define` reads `wiki_topics`, not `legacy/wiki_topics`), and refuses to rebuild from an empty input that would delete owner-visible rows.
 - Per-document derived stages (`enrich`) record the `doc_text` hash they processed in `stage_state`; citations resolve to library documents at query time by `lower(doi)`, so nothing is re-parsed when a cited paper is added.
+- Whole-library derived stages (`related`) are rebuilt whole when their fingerprint changes: one document's neighbours depend on every other document. They store only library signals; owner data (ratings, read status) is applied by the reader, so it never needs a rebuild.
 - Bump `EXTRACT_VERSION` (`ingest/pdf.py`) or `INDEX_VERSION` (`corpus/vectors.py`) when extraction or weighting changes.
 - Only `STUDYAPP_ROOT` in `.env` is absolute. Paths stored in the DB are relative to it.
 - No C++: sparse numpy/scipy products replace the old engines.

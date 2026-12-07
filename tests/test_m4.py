@@ -13,7 +13,8 @@ from studyapp.use.concepts import concept_documents
 from studyapp.use.display import display_title
 from studyapp.use.export_obsidian import MARKER, export_vault, safe_name
 from studyapp.use.query import Index
-from studyapp.use.recommend import recommend
+from studyapp.index.related import build_related
+from studyapp.use.recommend import NoRecommendations, recommend
 from studyapp.use.search import fts_query, search
 
 BOOK_FC, BOOK_CTRL, ART_FC, ART_REF = "b1" * 32, "b2" * 32, "a1" * 32, "a2" * 32
@@ -209,13 +210,16 @@ def _index(rows: dict[str, list[float]]) -> Index:
                  {f"s{i}": i for i in range(m.shape[1])}, ids)
 
 
-def test_recommend_blends_explains_and_skips(library):
+def test_recommend_reads_stored_candidates_explains_and_skips(library):
     dup = "d1" * 32
     _doc(library, dup, "book", "Fuel Cell Handbook (copy)", [FC_PAGE])
     library.commit()
     index = _index({BOOK_FC: [1, 1, 0, 0], ART_FC: [1, 0.2, 0, 0], BOOK_CTRL: [0, 1, 0, 0],
                     ART_REF: [0, 0, 1, 0], dup: [1, 1, 0, 0.01]})
-    r = recommend(library, index, BOOK_FC)
+    with pytest.raises(NoRecommendations):                       # `studyapp related` hasn't run
+        recommend(library, BOOK_FC)
+    build_related(library, index, min_score=0.0)
+    r = recommend(library, BOOK_FC)
     assert [d for d, _, _ in r.duplicates] == [dup]                 # near-copy: listed apart
     ids = [x.doc_id for x in r.recs]
     assert dup not in ids and ART_REF not in ids                   # nothing shared
@@ -223,13 +227,14 @@ def test_recommend_blends_explains_and_skips(library):
     assert art.shared == ["pem fuel cell"] and art.text > 0
     ctrl = next(x for x in r.recs if x.doc_id == BOOK_CTRL)
     assert ctrl.shared == ["model predictive control"]
-    assert recommend(library, index, ART_REF).recs[0].citation == "the seed cites it"
+    assert recommend(library, ART_REF).recs[0].citation == "the seed cites it"
 
     library.execute("INSERT INTO user_meta(doc_id, read_status) VALUES (?, 'read')", (ART_FC,))
-    assert ART_FC not in [x.doc_id for x in recommend(library, index, BOOK_FC).recs]
-    assert ART_FC in [x.doc_id for x in recommend(library, index, BOOK_FC, include_read=True).recs]
-    assert [x.kind for x in recommend(library, index, BOOK_FC, kind="book").recs] == ["book"]
-    assert recommend(library, None, BOOK_FC).recs                   # no index: concepts alone
+    assert ART_FC not in [x.doc_id for x in recommend(library, BOOK_FC).recs]
+    assert ART_FC in [x.doc_id for x in recommend(library, BOOK_FC, include_read=True).recs]
+    assert [x.kind for x in recommend(library, BOOK_FC, kind="book").recs] == ["book"]
+    build_related(library, index)                                  # the real floor: a citation alone (0.15) is too weak
+    assert recommend(library, ART_REF).recs == []
 
 
 # --- Obsidian export -------------------------------------------------------------------

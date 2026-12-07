@@ -57,7 +57,7 @@ studyapp/
   corpus/          chunk.py, vectors.py (doc/chunk TF-IDF, sparse), fts.py
   vocab/           harvest.py, normalize.py, acronyms.py, cluster.py, hierarchy.py,
                    profiles.py, definitions.py, wikipedia.py
-  index/           tagger.py (chunk scoring), rollup.py, evaluate.py
+  index/           tagger.py (chunk scoring), rollup.py, evaluate.py, related.py (stored recommendations)
   use/             search.py, recommend.py, export_obsidian.py, review.py
   cli.py           `studyapp ingest|vocab|index|eval|export|query`
 tests/
@@ -97,6 +97,8 @@ doc_concepts(doc_id, concept_id, score, coverage, n_chunks, first_chunk,
              origin CHECK(origin IN('author','inferred')))
 tag_review(doc_id, concept_id, verdict CHECK(verdict IN('accept','reject')), at)  -- owner overrides, never overwritten
 user_meta(doc_id, read_status, rating, notes, updated_at)            -- V2 book_user_meta pattern
+related_docs(num PK AUTOINCREMENT, doc_id UNIQUE)                    -- small keys for doc_related, never reused
+doc_related(seed, other, score, text_cos, concepts, cites, near_copy) -- stored recommendation candidates (v14)
 build_state(stage PK, fingerprint)                                    -- V3 incremental-build pattern
 ```
 
@@ -149,13 +151,24 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
 ## L4 Use
 
 - **Search:** FTS5 chunk search with concept facets; a concept page lists its definition, aliases, broader/narrower concepts, top books (with chunk and page) and top articles.
-- **Recommendations** (articles ↔ books, books ↔ books):
-  1. collect candidates from shared concepts, document-vector similarity and prompt similarity (the idea behind V2's `processPrompt`);
-  2. rank by a weighted blend that includes `user_meta` ratings;
-  3. re-rank with MMR for diversity and skip anything already read;
-  4. explain each result ("shares *PEM fuel cell*, *thermal management*").
-  
-  Tags are **not** spread along similarity edges (V2's `expand_degree` makes the over-connection problem worse).
+- **Recommendations** (articles ↔ books, books ↔ books) are computed by a batch stage and read from the DB:
+  1. **Build** (`index/related.py`, `studyapp related`, ~5 min for the library). Every document is scored against every other on three library signals:
+     - text: document-vector cosine, divided by the seed's best non-copy cosine;
+     - concepts: the IDF-weighted share of the seed's top 20 concepts that the other document has;
+     - citation: one cites the other.
+
+     The blend is 0.5 · text + 0.35 · concepts + 0.15 · citation. For each seed and kind, the best **30** scoring **≥ 0.25** go into `doc_related`, about 1.1 M rows. Near-copies (cosine ≥ 0.98) are stored apart. The work runs in blocks of 500 seeds (one dense 500 × N array at a time), committing per block.
+  2. **Rebuild rule:** a document's list depends on the whole library, so any change to the inputs rebuilds every seed. The inputs are the vectors, tags, citations, DOIs, concept weights and the owner's tag rejections; the stage fingerprint covers them all.
+  3. **Read** (`use/recommend.py`, `studyapp recommend`, export `--related`). No index is loaded and nothing is scored live:
+     - apply the kind filter;
+     - skip documents already read;
+     - multiply by `user_meta` ratings, since owner data is applied when reading;
+     - re-rank with MMR using the stored pair cosines;
+     - explain each result ("shares *PEM fuel cell*, *thermal management*").
+
+     A document added since the last build has no list: `recommend` says to run `studyapp related`, and the export leaves its Related section empty.
+
+  Before stored candidates (2026-12-06), each query loaded the 128 MB index and scored the library live: ~0.4 s per document, ~3 h for a vault export. Tags are **not** spread along similarity edges (V2's `expand_degree` makes the over-connection problem worse).
 - **Obsidian export:** `notes/books/<title>.md` and `notes/concepts/<pref_label>.md`.
   - Notes get YAML frontmatter (doc_id, kind, doi/isbn, tags) and `[[concept]]` links, so the concept notes become the glossary.
   - This matches the habit in `articles/note/`.

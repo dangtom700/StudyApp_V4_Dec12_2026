@@ -30,6 +30,7 @@ set "RUN_BOOKS=1"      & rem add books: the same for ..\books (skipped with a wa
 set "RUN_VOCAB=1"      & rem M1 concepts from article keywords
 set "RUN_PROFILES=1"   & rem M2 concept profiles + Wikipedia concepts (~3 min; what tag needs)
 set "RUN_TAG=1"        & rem M3 concept tags per chunk and document
+set "RUN_RELATED=1"    & rem M4 recommendation candidates per document, stored (~5 min when inputs changed)
 set "RUN_FTS=1"        & rem M4 full-text search index
 set "RUN_DEFINE=1"     & rem M2 mined definitions + Wikipedia leads (~25 min when the profiles changed)
 set "RUN_EXPORT=1"     & rem M4 Obsidian vault
@@ -44,13 +45,13 @@ set "JOBS=10"          & rem worker processes for add, define, tag, eval (12 log
 set "OFFLINE=0"        & rem 1: define asks Wikipedia nothing (cached pages still used)
 set "EXPORT_OUT="      & rem empty: <STUDYAPP_ROOT>\notes
 set "EXPORT_ARTICLES=1"& rem 0: export books and concepts only
-set "EXPORT_RELATED=10" & rem N recommended documents per note (slow: ~3 h for the library)
+set "EXPORT_RELATED=10" & rem N recommended documents per note (read from the related stage: seconds)
 set "EXPORT_PRUNE=0"   & rem 1: delete notes no longer generated that you did not write in
 set "DRY_RUN=0"
 set "KEEP_GOING=0"     & rem 1: carry on after a failed stage
 set "LOG=1"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
 
-set "STAGES=articles books vocab profiles tag fts define export evalbooks eval review stats"
+set "STAGES=articles books vocab profiles tag related fts define export evalbooks eval review stats"
 for %%S in (%STAGES%) do set "FORCE_%%S=0"
 
 rem ---- arguments -------------------------------------------------------------
@@ -223,6 +224,12 @@ if "%FORCE_TAG%"=="1" set "CMD=!CMD! --force"
 call :run "M3 tagging"
 exit /b !errorlevel!
 
+:stage_related
+set "CMD=related"
+if "%FORCE_RELATED%"=="1" set "CMD=!CMD! --force"
+call :run "M4 related documents"
+exit /b !errorlevel!
+
 :stage_fts
 set "CMD=fts"
 if "%FORCE_FTS%"=="1" set "CMD=!CMD! --force"
@@ -301,6 +308,7 @@ echo   books      [%RUN_BOOKS%]  add books: new downloads in ..\books; needs the
 echo   vocab      [%RUN_VOCAB%]  M1 concepts from article keywords
 echo   profiles   [%RUN_PROFILES%]  M2 concept profiles, ~3 min; what tag needs
 echo   tag        [%RUN_TAG%]  M3 concept tags, ~21 min when inputs changed
+echo   related    [%RUN_RELATED%]  M4 stored recommendations, ~5 min when inputs changed
 echo   fts        [%RUN_FTS%]  M4 full-text search index
 echo   define     [%RUN_DEFINE%]  M2 definitions for concept pages, ~25 min when the profiles changed
 echo   export     [%RUN_EXPORT%]  M4 Obsidian vault
@@ -313,13 +321,13 @@ echo   +stage / -stage    switch a stage on / off for this run; +all / -all for 
 echo                      e.g.  -all +fts +export      only the search index and the vault
 echo.
 echo Options:
-echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, profiles, tag, fts, define
+echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, profiles, tag, related, fts, define
 echo   --dry-run          run only the add stages, as a dry run: list what would happen, change nothing
 echo   --offline          define asks Wikipedia nothing
 echo   --jobs N           worker processes, default %JOBS%
 echo   --out DIR          export to DIR instead of STUDYAPP_ROOT\notes
 echo   --no-articles      export books and concepts only
-echo   --related N        export N recommended documents per note, slow
+echo   --related N        export N recommended documents per note, from the related stage
 echo   --prune            export deletes notes no longer generated, unless you wrote in them
 echo   --keep-going       run later stages even after one fails
 echo   --log              stage output to logs\pipeline_TIME.log instead of the screen
