@@ -37,7 +37,7 @@ set "RUN_EXPORT=1"     & rem M4 Obsidian vault
 set "RUN_PROMPTS=1"    & rem reading lists for the prompts in the vault (notes\prompts), ~2 min
 set "RUN_EVALBOOKS=0"  & rem fuel-cell book check (a few seconds)
 set "RUN_EVAL=0"       & rem article hold-out P@5 / R@10 (minutes)
-set "RUN_REVIEW=0"     & rem print the review queue of doubtful tags
+set "RUN_REVIEW=1"     & rem print the review queue of doubtful tags
 set "RUN_STATS=1"      & rem corpus counts at the end
 
 rem ---- options ---------------------------------------------------------------
@@ -46,11 +46,11 @@ set "JOBS=10"          & rem worker processes for add, define, tag, eval (12 log
 set "OFFLINE=0"        & rem 1: define asks Wikipedia nothing (cached pages still used)
 set "EXPORT_OUT="      & rem empty: <STUDYAPP_ROOT>\notes
 set "EXPORT_ARTICLES=1"& rem 0: export books and concepts only
-set "EXPORT_RELATED=10" & rem N recommended documents per note (read from the related stage: seconds)
+set "EXPORT_RELATED=25" & rem N recommended documents per note (read from the related stage: seconds)
 set "EXPORT_PRUNE=0"   & rem 1: delete notes no longer generated that you did not write in
 set "DRY_RUN=0"
 set "KEEP_GOING=0"     & rem 1: carry on after a failed stage
-set "LOG=1"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
+set "LOG=0"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
 
 set "STAGES=articles books vocab profiles tag related fts define export prompts evalbooks eval review stats"
 for %%S in (%STAGES%) do set "FORCE_%%S=0"
