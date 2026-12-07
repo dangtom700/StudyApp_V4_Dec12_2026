@@ -27,7 +27,7 @@ def test_top_mean_depends_on_the_distribution_only():
 
 
 def test_rollup_is_not_affected_by_length():
-    # A book stored twice over gets exactly the same scores (ARCHITECTURE.md verification).
+    # A book stored twice over gets exactly the same scores (docs/architecture.md verification).
     chunks = [[(1, 2.0), (2, 0.5)], [(1, 1.0)], [], [(2, 1.5)], [(1, 0.3), (3, 0.2)]] * 3
     positions = [(i, i + 1) for i in range(len(chunks))]
     once = {t.concept_id: t.score for t in rollup(chunks, positions, {})}

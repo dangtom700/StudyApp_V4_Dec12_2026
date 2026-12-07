@@ -1,4 +1,4 @@
-"""Document TF-IDF vectors (ARCHITECTURE.md L1 "Vectors").
+"""Document TF-IDF vectors (docs/architecture.md L1 "Vectors").
 
 Two steps, both incremental:
 
@@ -16,7 +16,8 @@ and common stems counted as much as specific ones.
 Memory: the vocabulary keeps stems in >= VOCAB_MIN_DF documents; each
 document keeps its DOC_MAX_TERMS heaviest stems (its
 norm is taken before truncation, so scores stay comparable). That bounds the
-matrix to ~18.5k x 2,000 nonzeros (HANDOFF.md gotcha 6).
+matrix to ~18.5k x 2,000 nonzeros: a chunks x stems matrix for the whole
+library would not fit in memory.
 """
 from __future__ import annotations
 

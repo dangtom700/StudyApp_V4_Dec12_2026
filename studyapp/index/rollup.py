@@ -1,4 +1,4 @@
-"""Chunk tags -> document tags (ARCHITECTURE.md L3 rollup).
+"""Chunk tags -> document tags (docs/architecture.md L3 rollup).
 
 score = top_mean x (1 + ln(1 + coverage)), where
 

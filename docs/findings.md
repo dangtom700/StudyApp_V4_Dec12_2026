@@ -1,0 +1,76 @@
+# Findings
+
+What building V4 on the real library taught us: facts about the data, and why some of the code
+looks the way it does. Read the section for the area you're changing before you change it.
+Code review findings are logged separately in [code-reviews.md](code-reviews.md).
+
+- [Origins: facts about V2 and V3](#origins-facts-about-v2-and-v3)
+- [Data, DOIs and citations](#data-dois-and-citations)
+- [Vocabulary and definitions](#vocabulary-and-definitions)
+- [Tagging and evaluation](#tagging-and-evaluation)
+- [Ranking](#ranking)
+- [Performance and robustness](#performance-and-robustness)
+
+## Origins: facts about V2 and V3
+
+Checked on 2026-12-04, read-only, before V2 and V3 were deleted. They explain choices in the vocabulary
+and the tests.
+
+- **The tokenizers matched.** V3's `tokenize` (`src/modules/word_freq.py:24`) is a cleaned-up port of
+  V2's `clean_text` (`src/modules/word_freq.py:130`): NLTK Porter stemmer, English stopwords, `isalpha`
+  and a repeated-character filter. V4 ported V3's version and added V2's `banned_word` set (line 71). Its
+  output is frozen in `tests/golden/`.
+- **V3's keyword vocabulary.** `article_tags` with `source='intrinsic'` had 29,941 distinct tags.
+  Counting labels longer than 2 characters, 4,897 appeared in ≥2 articles, 2,239 in ≥3, 973 in ≥5, 332 in
+  ≥10 and 121 in ≥20. These counts are **before** merging spelling variants.
+- **The variant spread behind the M1 acceptance test.** One concept appeared as `pem fuel cell` 139,
+  `fuel cell` 112, `proton exchange membrane fuel cell` 107, `pemfc` 96, `pem fuel cells` 39,
+  `proton exchange membrane fuel cells` 23, `polymer electrolyte membrane fuel cell` 21 and
+  `proton exchange membrane fuel cell (pemfc)` 17. `fuel cell` should become **broader**, not an alias.
+  Likewise `model predictive control` 396 + `model predictive control (mpc)` 53.
+- **V3's keywords were re-harvested, not imported.** Its `intrinsic` rows mixed three kinds of data under
+  one label: real author keywords; junk single letters (`a` 224, `b` 219, `s` 214… from the spaced-out
+  "a b s t r a c t" header); and stemmed fallback words (`energi`, `model`, `system`). There was no
+  reliable way to tell them apart afterwards, so V4 runs its own harvester and drops V3's Datamuse
+  (`expanded`) rows.
+- **Some V3 "articles" were books.** File ids starting with `sha256:` had no DOI; one was 837 pages long.
+  So `kind` is decided by DOI and page count (`ingest/identity.py` `provisional_kind`), not by which folder
+  a file came from. The same PDF could also be in both corpora, hence dedupe by SHA-256.
+- **V2's README described semantic search that didn't exist** (no LangChain, Chroma or embedding code),
+  and its `book_catalog` was stale (468 rows for 9,401 books). Nothing was planned around either.
+
+## Data, DOIs and citations
+
+- **Articles sharing a DOI:** 6 among the first 200 share a DOI with a different PDF. V3 keyed the second copy by `sha256:` and lost its DOI; V4 keeps it on both. Same DOI with different bytes probably means the same paper downloaded twice.
+- **Citation DOIs wrap across lines** in PDF text. Rejoining them is needed, but only where the continuation can be part of a DOI: after a trailing `.`, a capital letter is the next reference's author (`…114274.` ⏎ `Huang, X.`). That was ~40% of naive joins and would have destroyed those citations.
+- **Book typesetting breaks DOIs:** U+2010 hyphens serve both as real DOI hyphens (`978‐1‐4939…`) and as line-break hyphens (`j.heli‐` ⏎ `yon`); after a letter it's treated as a break. A DOI suffix with no digit is a stub (all 352 such DOIs with ≥3 citers were). `CITATIONS_VERSION` 3.
+- **Zero-width spaces inside DOIs** (U+200B, inserted by some book publishers for line breaking) broke 65k of the 918k citations from 746 documents; regex `\s` doesn't match them. Citations strip them first (`CITATIONS_VERSION` 2). Inside words they are negligible (0.001%), so text wasn't re-extracted.
+- **Reference lists win naive passage search** (they are dense with the query's terms). A chunk with ≥30 citation markers per 1,000 words is treated as references: ~99% caught, ~2.5% of body chunks flagged (400-article sample).
+
+## Vocabulary and definitions
+
+- **Acronyms in clustering:** an acronym joins only its *dominant* expansion in the text (`soc` → state of charge 349, not solid oxide cell 11), and two expansions of one acronym merge only with the same initials **and** head word (proton exchange / polymer electrolyte membrane fuel cell). An expansion needs evidence in the text: "PEM fuel cell" joins PEMFC only because articles define `PEM`.
+- **Books supply most definitions:** 1,280 of the first run's 1,625 mined primary definitions came from books (textbooks define; papers mostly don't). On articles alone, coverage was 40%.
+- **Definition sentences need shape filters, not just patterns:** "X are W…" is mostly passives ("are fitted using…") unless W is a noun with a class clause ("…devices that…"); "The X is…" is usually the paper's own object. Evaluative openers ("a promising approach", "the most used") are scored down. A weak best sentence (score <0.2) yields to a relevant Wikipedia lead as the primary definition, without dropping it.
+- **Wikipedia titles:** normalized labels lose hyphens and capitals ("condition based maintenance" finds no page); the authors' commonest spelling is tried first. A redirect can change the subject ("sliding mode observer" → *Sliding mode control*): accepted only if every stem of the label is in the extract.
+
+## Tagging and evaluation
+
+- **Generic one-word concepts dominate naive tagging:** *control* was wrong in the top 5 of 407 hidden articles and right in 5. One-word, non-acronym labels give no label hits (they're tagged by profile only), and documents rank tags by score × a concept-IDF weight (`concept_stats`): P@5 0.200 → 0.248, R@10 0.591 → 0.655.
+- **V2's fuel-cell book labels are keyword counts, not judgements:** its weak-signal "fuel-cell" books include petroleum, heavy-metal and power-engineering handbooks. `eval --books` reports recall per V2 `fc_signal` tier (≥2000: 84% in the top 10; <1000: 29%); only the strong tier is a real test.
+- **Books and articles score on different scales:** median inferred-tag score 0.60 for books vs 1.40 for articles (books' coverage fractions are smaller), so thresholds on raw scores need one value per kind (`REVIEW_BANDS`: each kind's p75–p90). Agreement with author keywords rises steadily with the score, with no knee to cut at.
+- **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
+
+## Ranking
+
+- **V3's ranking had no effective IDF.** Its idf term was multiplied by a stem's share of the corpus (~1e-5), so it ranked by raw-count cosine. V4 uses sublinear TF-IDF cosine instead.
+- **Long prompts break plain TF-IDF ranking:** over a 100–1,400-term prompt, a few rare words carry the score (the resume prompt's top book matched on *gitignore, github*; the wind-turbine prompt's on *superalloy*). Damping the prompt's term weights, scoring section coverage and the document's title fixed those. The title signal mattered most in the grid: V2's top books for a topic are mostly ones whose title names it. The curated lists are a biased test set (picked from V2/V3's top ~100), so ticks in the vault are the real one.
+
+## Performance and robustness
+
+- **Tokenizer speed:** on punctuation-free text, NLTK `word_tokenize` equals `str.split()` plus 6 Treebank splits (`cannot` → `can not`, …). V4's `tokenize` uses that and is ~45× faster, with identical output. It is checked against the frozen V3 output (`tests/golden/`) and against `tokenize_reference` on real text.
+- **A correlated `NOT EXISTS … lower(doi)` was planned as a full index scan per row**: minutes at 918k citations. `missing` uses `NOT IN (SELECT lower(doi) …)` (5.7 s). Check `EXPLAIN QUERY PLAN` for `SCAN` inside correlated subqueries on big tables.
+- **Regex catastrophic backtracking on book pages:** a citation pattern with nested repetition (`(?:Author year;)+`) took >1 s per page on long author-year lists and hung the full scan. Patterns run over book text need no nested quantifiers; a test keeps dense citation pages under 0.5 s.
+- **Dedupe's fuzzy tier compares a long download with thousands of books:** its ±2% length band is on canonical text cut at 20,000 words, which every book reaches. Library sketches built on first use made the first `add` after the library build run for tens of minutes; `update_fingerprints` now builds the sketch with the text hash (a one-time backfill of rows without one, with progress, at the start of dedupe).
+- **A content digest must not depend on row order:** the tag fingerprint hashed the profile matrix row by row. When the topics moved from files (`sorted(glob)`, case-insensitive on Windows) to `wiki_topics` (`ORDER BY title`), identical profiles got a new digest and would have retagged the library (~21 min) for nothing. `profiles.digest` now sorts rows by concept id.
+- **Live recommendations didn't scale:** scoring one seed against the library cost ~0.4 s (the text product alone 0.2 s, the concept SQL 0.17 s), so `export --related 10` took ~3 h per run and nothing was reused. In blocks of 500 seeds the same products cost ~10 ms per document. Hence `related` stores candidates and `recommend` reads them. With the 0.25 floor, a citation alone (0.15) no longer makes a candidate; a pair also needs shared text or concepts.

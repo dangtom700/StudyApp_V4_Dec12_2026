@@ -1,6 +1,8 @@
 # StudyApp V4 architecture: one pipeline for books and articles, with concepts learned from article keywords
 
-> Approved 2026-12-04. Current state and next steps: see [HANDOFF.md](HANDOFF.md).
+> Approved 2026-12-04; built through M4 by 2026-12-06. Current state and next steps: [CLAUDE.md](../CLAUDE.md).
+> How to run it: [usage.md](usage.md). Lessons from building it: [findings.md](findings.md).
+> V2 and V3, described under Context, were deleted on 2026-12-04/05; their paths below are kept as history.
 
 ## Context
 
@@ -12,7 +14,7 @@
   - "Tagging" means **copying the author Keywords block** from page 1 (`src/modules/topic_tags.py:5-29`), then padding it with Datamuse synonyms, which are noise.
   - Books have no Keywords block, so the tagger can't run on them. V3's own 837-page book has 0 tags.
   - What V3 does have is a valuable **output**: 29,941 distinct expert keywords, mostly energy, control and ML, 2,239 of them in ≥3 articles. They are split across spellings: `pem fuel cell`, `pemfc`, `proton exchange membrane fuel cell`, `… (pemfc)`, `pem fuel cells` are about 400 articles for one concept.
-- **V4** (`StudyApp_V4_Dec12_2026`, only a README for now) is a **fresh rewrite**:
+- **V4** (`StudyApp_V4_Dec12_2026`) is a **fresh rewrite**, now built (M0–M4) and running on its own:
   - One pipeline for both corpora.
   - V3's article keywords become a curated **concept vocabulary**. Each concept gets a term profile learned from its articles, plus definitions mined from those articles.
   - Book **chunks** are tagged against the concepts, and the results are rolled up to book level.
@@ -23,9 +25,10 @@ Decisions confirmed by the owner (2026-12-04): hybrid vocabulary (articles first
 ## Architecture: four layers, following library practice
 
 ```
- PDFs (books/, articles/)                      existing V2 raw_text + V3 article_text
-        │ ingest (PyMuPDF, per page)                     │ bootstrap import (no re-extraction)
-        └──────────────────────┬─────────────────────────┘
+ new downloads (books/, articles/)
+        │ dedupe → compress → hash (prep/)
+        │ ingest (PyMuPDF, per page) → enrich (metadata, citations)
+                               │
                      L1 CORPUS: documents · pages · chunks · term vectors · FTS5
                                │
          ┌─────────────────────┴───────────────────────┐
@@ -46,21 +49,26 @@ Decisions confirmed by the owner (2026-12-04): hybrid vocabulary (articles first
 - V2 already does a sparse product in `src/modules/tf_idf.py:24` (`compute_item_matrix`), which shows the approach works.
 - Bring back a compiled component only if profiling demands it.
 
-### Package layout (`StudyApp_V4_Dec12_2026/`)
+### Package layout (`StudyApp_V4_Dec12_2026/`, as built)
 ```
 studyapp/
+  cli.py           the `studyapp` console script: one subcommand per stage or tool
   config.py        paths (.env), thresholds
-  db.py            schema + migrations + build_state fingerprints (V3 pattern: src/db.py)
+  db.py            schema + SCHEMA_Vn migrations + build_state fingerprints (V3 pattern: src/db.py)
+  runlock.py       one writing stage at a time (<db>.lock)
   text.py          ONE tokenizer (port of V3 src/modules/word_freq.py:24 + V2 banned_word list)
                    + phrase normalizer for keyword matching
-  ingest/          pdf.py (per-page), names.py (download names), identity.py
-  corpus/          chunk.py, vectors.py (doc/chunk TF-IDF, sparse), fts.py
-  vocab/           harvest.py, normalize.py, acronyms.py, cluster.py, hierarchy.py,
-                   profiles.py, definitions.py, wikipedia.py
-  index/           tagger.py (chunk scoring), rollup.py, evaluate.py, related.py (stored recommendations)
-  use/             search.py, recommend.py, export_obsidian.py, review.py
-  cli.py           `studyapp ingest|vocab|index|eval|export|query`
-tests/
+  prep/            dedupe.py, fingerprint.py, compress.py (Ghostscript), hashing.py, common.py
+  ingest/          pdf.py (per-page), identity.py (ids, DOIs, kind), names.py (download names),
+                   titles.py, article_meta.py (journal, year, abstract, author keywords)
+  corpus/          chunk.py, vectors.py (document TF-IDF, sparse), citations.py, fts.py, stats.py
+  vocab/           build.py (`vocab`), normalize.py, acronyms.py, cluster.py, hierarchy.py,
+                   profiles.py, definitions.py, wikipedia.py, define.py (`profiles` + `define`)
+  index/           tagger.py (chunk scoring), rollup.py, review.py, evaluate.py, related.py (stored recommendations)
+  use/             query.py, passages.py, search.py, concepts.py, recommend.py, prompts.py,
+                   export_obsidian.py, export_prompts.py, display.py
+tests/             one test module per area; golden/ holds the frozen V3 tokenizer output
+scripts/           run_pipeline.bat (the whole pipeline, stage by stage)
 ```
 
 ## L1 Corpus
@@ -69,11 +77,9 @@ tests/
   - Both V2 and V3 already rename files to `<sha256>.pdf`, so books and articles share one id scheme and duplicates collapse.
   - DOI (V3 `extract_text.py:15-88` logic) and ISBN are stored as attributes, not keys.
   - This fixes V2's id being derived from the file name (`src/lib/updateDB.hpp:94`).
-- **Titles:** loaded from `books/_original_names.json` and V3's `data/article_hashes.json`.
+- **Titles:** from the original download names (first loaded from `books/_original_names.json` and V3's `data/article_hashes.json`, now in the `file_names` table), completed from the PDF metadata title when a download name is cut short or missing (`ingest/titles.py`).
 - **Pages kept:** the new extractor stores one row per page. V2 (`pdf_to_txt.py:28`) and V3 both lost page boundaries.
-- **Bootstrap:** import V2's `data/raw_text/*.txt` and V3's `article_text` with `pages = NULL` and character offsets only.
-  - Books are currently moved out of `books/` in batches, so re-extraction runs lazily as each batch comes back in.
-  - Re-extraction adds page spans to chunks.
+- **Bootstrap** (superseded): the plan was to import V2's `data/raw_text/*.txt` and V3's `article_text` with `pages = NULL`, then re-extract lazily. Instead every PDF was extracted page by page (2026-12-04), so all chunks carry page spans. Only 44 books with no PDF kept V2's text (`text_status 'v2'`, no pages); `ingest` replaces it if such a PDF turns up.
 - **Chunks:** about 1,000 words, **no overlap**. V2's 30% overlap inflates counts and gains nothing for tagging. Each chunk records `char_start/char_end` and `page_start/page_end` when known. Articles are chunked the same way.
 - **Vectors:** sparse TF-IDF per chunk and per document. Vocabulary pruned by document frequency (keep stems in ≥3 documents and in <50% of documents). Stored as `.npz` matrices plus a `stem_index` table, instead of V2's 1.9M-row `relation_distance_filtered`.
 - **FTS5:** index over chunk text. This replaces the V2 GUI's `LIKE '%kw%'` scan (`app/database_manager.py:195`).
@@ -106,7 +112,7 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
 
 ## L2 Vocabulary (the main new work)
 
-1. **Harvest** (`vocab/harvest.py`): re-run the Keywords-block extraction on article text, with these fixes compared with V3 `topic_tags.py`:
+1. **Harvest** (built as part of `ingest/article_meta.py`, run by `enrich`): re-run the Keywords-block extraction on article text, with these fixes compared with V3 `topic_tags.py`:
    - stop at a spaced-out header ("a b s t r a c t" printed one letter per line; V3 turned it into the junk tags `a`, `b`, `s`… about 1,100 times);
    - reject tokens of ≤2 characters;
    - **drop the stemmed-abstract fallback** (it produces stems like `energi`) and **drop Datamuse**;
@@ -193,7 +199,7 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
 | M2 | Profiles, mined definitions, Wikipedia fallback and merge | ≥70% of active concepts have a mined definition (spot-check 30 by hand) |
 | M3 | Chunk tagger, rollup, review queue, evaluation harness | Thresholds on the article hold-out (below) are met |
 | M4 | FTS5 search, recommendations, Obsidian export | Concept and book notes render in Obsidian with working links |
-| M5 | Lazy per-page re-extraction for books as batches return; ISBN extraction (Open Library lookup optional) | Book chunks carry page spans |
+| M5 | Lazy per-page re-extraction for books as batches return (mostly moot: all PDFs were extracted page by page in M0); ISBN extraction (Open Library lookup optional) | Book chunks carry page spans |
 
 ## Verification
 
@@ -208,7 +214,7 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
   - initial target: P@5 ≥ 0.4.
 - **Book check:** `StudyApp_V2_May18_2024/prompts/fuel-cell-books-hash-to-title.tsv` lists 830 books with hand-assigned categories (`fuel-cell + control`, …). Check that the fuel-cell, PEMFC and control concepts rank in each book's top 10 (recall), and that a sample of non-fuel-cell V2 books doesn't get them (false positives).
 - **Manual spot-check:** 20 random books (half in the article fields, half outside) to confirm that Wikipedia concepts cover the books outside them.
-- **End to end:** `studyapp ingest && studyapp vocab && studyapp index && studyapp eval && studyapp export`, then open `notes/` in Obsidian.
+- **End to end:** `scripts\run_pipeline.bat +eval +evalbooks` (add → vocab → profiles → tag → related → fts → define → export → prompts, then both evaluations), then open `notes/` in Obsidian.
 
 ## Code worth porting (rather than rewriting)
 - V3 `src/modules/word_freq.py:24` `tokenize` (the cleanest tokenizer) and the V2 `banned_word` list (`src/modules/word_freq.py:71`).
@@ -217,3 +223,9 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
 - V2 `src/modules/word_freq.py` `_api_get` / `fetch_article` (rate-limited MediaWiki client), plus `deduplicate_topic_files`.
 - V2 `src/modules/catalog.py:152-178` `classify` / `detect_language` (domain and language facets), and the `book_user_meta` split between machine data and owner-entered data.
 - V2 `src/modules/tf_idf.py:24` sparse similarity product.
+
+## Open questions
+
+- Whether to read `articles/note/*.md` (hand-written notes that cite PDFs by file name) as extra signal, or only as link targets in the Obsidian export.
+- Open Library ISBN lookup (M5): optional, needs network access.
+- Decided: the tagger thresholds were set by the M3 hold-out grid (`Params` in `index/tagger.py`: α 0.5, β 4.0, τ 0.15, k 8), and the review bands are each kind's p75–p90 of inferred scores (`index/review.py`, calibrated 2026-12-05).

@@ -1,4 +1,4 @@
-"""Full-text search with concept facets (ARCHITECTURE.md L4 "Search"; `studyapp search`).
+"""Full-text search with concept facets (docs/architecture.md L4 "Search"; `studyapp search`).
 
 Exact words and phrases, unlike `studyapp query`, which ranks whole documents
 by TF-IDF similarity to a prompt. FTS5 ranks matching chunks by BM25; each

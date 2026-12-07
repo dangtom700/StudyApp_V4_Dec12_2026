@@ -1,4 +1,4 @@
-"""Definitions mined from the library (ARCHITECTURE.md L2 step 7).
+"""Definitions mined from the library (docs/architecture.md L2 step 7).
 
 Every page of every article and book is split into sentences; a sentence is
 a candidate definition of a concept when it opens with one of the concept's

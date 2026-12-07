@@ -1,4 +1,4 @@
-"""Extract PDFs page by page with PyMuPDF (ARCHITECTURE.md L1, "Pages kept").
+"""Extract PDFs page by page with PyMuPDF (docs/architecture.md L1, "Pages kept").
 
 V2 and V3 both lost page boundaries. Here every page is a `pages` row, the
 document text is the pages joined by PAGE_SEP, and each chunk records the

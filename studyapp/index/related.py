@@ -1,4 +1,4 @@
-"""Stored recommendation candidates (ARCHITECTURE.md L4; `studyapp related`).
+"""Stored recommendation candidates (docs/architecture.md L4; `studyapp related`).
 
 For every document (the seed), every other document is scored on three
 library signals:

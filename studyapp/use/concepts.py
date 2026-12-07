@@ -1,4 +1,4 @@
-"""A concept's documents, for concept pages and notes (ARCHITECTURE.md L4).
+"""A concept's documents, for concept pages and notes (docs/architecture.md L4).
 
 The owner's verdicts apply when reading, as in review.tags_of: a rejected tag
 hides the document, an accepted one lists it even without a machine tag.

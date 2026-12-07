@@ -1,4 +1,4 @@
-"""Prompt reading lists (ARCHITECTURE.md L4; `studyapp prompts`).
+"""Prompt reading lists (docs/architecture.md L4; `studyapp prompts`).
 
 A prompt is a topic or project description the owner writes as a note in the
 vault (`notes/prompts/<name>.md`, keyed by its file stem). It is ranked
@@ -137,7 +137,7 @@ def parse_prompt(text: str, key: str = "") -> PromptSpec:
             words = line.lstrip("#").split()
             if len(words) <= TITLE_WORDS and ":" not in line:
                 break                                           # a title heading: the body starts here
-            # otherwise a comment ("# Write your query below ...", PROMPT.txt): dropped
+            # otherwise a comment ("# Write your query below ...", examples/PROMPT.txt): dropped
         i += 1
 
     sections: list[Section] = [Section("", "")]

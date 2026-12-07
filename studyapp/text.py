@@ -2,7 +2,7 @@
 
 tokenize() is a port of V3 src/modules/word_freq.py:24, which is itself a
 cleaned-up port of V2's clean_text (src/modules/word_freq.py:130). V2's
-banned_word set (line 71) is added to the stopwords as HANDOFF.md asks.
+banned_word set (line 71) is added to the stopwords (docs/findings.md, "Origins").
 """
 from __future__ import annotations
 

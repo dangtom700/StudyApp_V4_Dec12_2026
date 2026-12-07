@@ -11,7 +11,8 @@ __pycache__/
 build/
 dist/
 
-# Copies of V2/V3 files (scripts/preserve_legacy.py): Wikipedia text, personal ledgers
+# V2/V3 files once copied here for `studyapp import-legacy` (imported 2026-12-05,
+# folder deleted). Kept ignored in case it is ever recreated: it held personal ledgers.
 legacy/
 
 # run_pipeline.bat --log

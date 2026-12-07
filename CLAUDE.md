@@ -1,6 +1,6 @@
 # StudyApp V4
 
-One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned from article keywords and used to tag book chunks. Design: [ARCHITECTURE.md](ARCHITECTURE.md). Source data, verified facts and gotchas: [HANDOFF.md](HANDOFF.md).
+One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned from article keywords and used to tag book chunks. Design: [docs/architecture.md](docs/architecture.md). Commands and the owner's workflow: [docs/usage.md](docs/usage.md). Lessons about the data and the code (read before changing an area): [docs/findings.md](docs/findings.md). Overview for visitors: [README.md](README.md).
 
 ## Status (2026-12-06)
 
@@ -36,28 +36,7 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 
 Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.md).
 
-**Findings:**
-- **Articles sharing a DOI:** 6 among the first 200 share a DOI with a different PDF. V3 keyed the second copy by `sha256:` and lost its DOI; V4 keeps it on both. Same DOI with different bytes probably means the same paper downloaded twice.
-- **V3's ranking had no effective IDF.** Its idf term was multiplied by a stem's share of the corpus (~1e-5), so it ranked by raw-count cosine. V4 uses sublinear TF-IDF cosine instead.
-- **Citation DOIs wrap across lines** in PDF text. Rejoining them is needed, but only where the continuation can be part of a DOI: after a trailing `.`, a capital letter is the next reference's author (`…114274.` ⏎ `Huang, X.`). That was ~40% of naive joins and would have destroyed those citations.
-- **Reference lists win naive passage search** (they are dense with the query's terms). A chunk with ≥30 citation markers per 1,000 words is treated as references: ~99% caught, ~2.5% of body chunks flagged (400-article sample).
-- **Book typesetting breaks DOIs:** U+2010 hyphens serve both as real DOI hyphens (`978‐1‐4939…`) and as line-break hyphens (`j.heli‐` ⏎ `yon`); after a letter it's treated as a break. A DOI suffix with no digit is a stub (all 352 such DOIs with ≥3 citers were). `CITATIONS_VERSION` 3.
-- **Zero-width spaces inside DOIs** (U+200B, inserted by some book publishers for line breaking) broke 65k of the 918k citations from 746 documents; regex `\s` doesn't match them. Citations strip them first (`CITATIONS_VERSION` 2). Inside words they are negligible (0.001%), so text wasn't re-extracted.
-- **A correlated `NOT EXISTS … lower(doi)` was planned as a full index scan per row**: minutes at 918k citations. `missing` uses `NOT IN (SELECT lower(doi) …)` (5.7 s). Check `EXPLAIN QUERY PLAN` for `SCAN` inside correlated subqueries on big tables.
-- **Acronyms in clustering:** an acronym joins only its *dominant* expansion in the text (`soc` → state of charge 349, not solid oxide cell 11), and two expansions of one acronym merge only with the same initials **and** head word (proton exchange / polymer electrolyte membrane fuel cell). An expansion needs evidence in the text: "PEM fuel cell" joins PEMFC only because articles define `PEM`.
-- **Tokenizer speed:** on punctuation-free text, NLTK `word_tokenize` equals `str.split()` plus 6 Treebank splits (`cannot` → `can not`, …). V4's `tokenize` uses that and is ~45× faster, with identical output. It is checked against the frozen V3 output (`tests/golden/`) and against `tokenize_reference` on real text.
-- **Books supply most definitions:** 1,280 of the first run's 1,625 mined primary definitions came from books (textbooks define; papers mostly don't). On articles alone, coverage was 40%.
-- **Definition sentences need shape filters, not just patterns:** "X are W…" is mostly passives ("are fitted using…") unless W is a noun with a class clause ("…devices that…"); "The X is…" is usually the paper's own object. Evaluative openers ("a promising approach", "the most used") are scored down. A weak best sentence (score <0.2) yields to a relevant Wikipedia lead as the primary definition, without dropping it.
-- **Regex catastrophic backtracking on book pages:** a citation pattern with nested repetition (`(?:Author year;)+`) took >1 s per page on long author-year lists and hung the full scan. Patterns run over book text need no nested quantifiers; a test keeps dense citation pages under 0.5 s.
-- **Wikipedia titles:** normalized labels lose hyphens and capitals ("condition based maintenance" finds no page); the authors' commonest spelling is tried first. A redirect can change the subject ("sliding mode observer" → *Sliding mode control*): accepted only if every stem of the label is in the extract.
-- **Generic one-word concepts dominate naive tagging:** *control* was wrong in the top 5 of 407 hidden articles and right in 5. One-word, non-acronym labels give no label hits (they're tagged by profile only), and documents rank tags by score × a concept-IDF weight (`concept_stats`): P@5 0.200 → 0.248, R@10 0.591 → 0.655.
-- **V2's fuel-cell book labels are keyword counts, not judgements:** its weak-signal "fuel-cell" books include petroleum, heavy-metal and power-engineering handbooks. `eval --books` reports recall per V2 `fc_signal` tier (≥2000: 84% in the top 10; <1000: 29%); only the strong tier is a real test.
-- **Books and articles score on different scales:** median inferred-tag score 0.60 for books vs 1.40 for articles (books' coverage fractions are smaller), so thresholds on raw scores need one value per kind (`REVIEW_BANDS`: each kind's p75–p90). Agreement with author keywords rises steadily with the score, with no knee to cut at.
-- **Dedupe's fuzzy tier compares a long download with thousands of books:** its ±2% length band is on canonical text cut at 20,000 words, which every book reaches. Library sketches built on first use made the first `add` after the library build run for tens of minutes; `update_fingerprints` now builds the sketch with the text hash (a one-time backfill of rows without one, with progress, at the start of dedupe).
-- **A content digest must not depend on row order:** the tag fingerprint hashed the profile matrix row by row. When the topics moved from files (`sorted(glob)`, case-insensitive on Windows) to `wiki_topics` (`ORDER BY title`), identical profiles got a new digest and would have retagged the library (~21 min) for nothing. `profiles.digest` now sorts rows by concept id.
-- **Live recommendations didn't scale:** scoring one seed against the library cost ~0.4 s (the text product alone 0.2 s, the concept SQL 0.17 s), so `export --related 10` took ~3 h per run and nothing was reused. In blocks of 500 seeds the same products cost ~10 ms per document. Hence `related` stores candidates and `recommend` reads them. With the 0.25 floor, a citation alone (0.15) no longer makes a candidate; a pair also needs shared text or concepts.
-- **Long prompts break plain TF-IDF ranking:** over a 100–1,400-term prompt, a few rare words carry the score (the resume prompt's top book matched on *gitignore, github*; the wind-turbine prompt's on *superalloy*). Damping the prompt's term weights, scoring section coverage and the document's title fixed those. The title signal mattered most in the grid: V2's top books for a topic are mostly ones whose title names it. The curated lists are a biased test set (picked from V2/V3's top ~100), so ticks in the vault are the real one.
-- **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
+**Findings** (about 20 lessons on the data, DOIs, vocabulary, tagging, ranking and performance) are in [docs/findings.md](docs/findings.md). Read the section for the area you're changing first; add new findings there, not here.
 
 ## V2 and V3 were deleted (owner, 2026-12-04)
 
@@ -75,50 +54,16 @@ Drop new PDFs into `../articles/` or `../books/` under their download names. Any
 
 **Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → profiles → tag → related → fts → define → export → prompts → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
 
-Or stage by stage:
+Or stage by stage: `studyapp add articles|books` (dedupe → compress → hash → ingest → enrich → vectors), then `vocab` → `profiles` → `tag` → `related` → `fts` → `define` → `export` → `prompts`. Read-only tools: `query`, `search`, `concept`, `tags`, `cite`, `missing`, `recommend`, `review`, `stats`; owner writes: `meta`, `review accept|reject`.
 
-```
-studyapp add articles|books [--dry-run]     # dedupe → compress → hash → ingest → enrich → vectors
-studyapp dedupe articles|books [--dry-run]  # vs. the whole library (DB): sha256 → filename → DOI → text hash → fuzzy; duplicates are deleted
-studyapp compress articles|books [--dry-run] [--library] [--preset ebook]   # Ghostscript, verified, never twice
-studyapp hash articles|books                # rename to <sha256>.pdf (after compression), record names
-studyapp ingest articles|books              # page-by-page extraction
-studyapp enrich [--force]                   # article metadata (journal, year, dates, abstract, keywords) + cited DOIs
-studyapp vectors                            # incremental tokenize + TF-IDF index
-studyapp query [PROMPT.txt] [--top N] [--all] [--kind book|article] [--explain]
-               [--year-from Y] [--year-to Y] [--journal TEXT] [--no-passages]
-studyapp cite <hash|prefix|DOI>             # what it cites / what cites it, within the library
-studyapp missing [--min 5] [--top 50] [--csv FILE]   # most-cited papers you don't have (offline labels)
-studyapp sweep                              # library duplicates, report only
-studyapp titles [--dry-run] [--force]       # titles from the PDF: full article titles (cut download names), documents with no name
-studyapp vocab [--force]                    # M1: concepts from article keywords (after enrich)
-studyapp profiles [--force]                 # M2: concept profiles + Wikipedia concepts (after vocab, ~3 min; what tag needs)
-studyapp define [--force] [--offline]       # M2: mined definitions, Wikipedia fallback (~25 min; runs profiles first)
-studyapp concept <label|acronym>            # a concept's definitions, labels, broader/narrower/related, top books and articles
-studyapp tag [--force]                      # M3: concept tags per chunk and per document (after profiles, ~21 min)
-studyapp related [--force]                  # M4: store every document's recommendation candidates (after tag, ~5 min)
-studyapp eval [--grid] | --books            # M3: article hold-out P@5/R@10, or V2's fuel-cell book check
-studyapp tags <hash|prefix|DOI>             # a document's tags, where each starts
-studyapp review [accept|reject <hash> <concept>]   # doubtful tags; verdicts survive every rebuild
-studyapp fts [--force]                      # M4: full-text index over chunk text (incremental)
-studyapp search WORDS... [--concept C] [--kind K] [--year-from Y] [--year-to Y] [--top N]   # exact words/"phrases"/FTS5 syntax
-studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons (reads `related`)
-studyapp meta <hash|prefix|DOI> [--status unread|reading|read] [--rating 1-5] [--note TEXT]   # owner data, never rebuilt
-studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   # Obsidian vault (default <STUDYAPP_ROOT>/notes)
-studyapp prompts [--vault DIR] [--top 30]    # a reading list per prompt note in <vault>/prompts; reads your ticks back first
-studyapp prompts --eval [--grid]             # the prompt ranking vs V2/V3 on your judgements (read-only); --grid searches its weights
-studyapp prompts --import-baseline DIR | --import-list PROMPT FILE   # V2/V3 results; a curated list as judgements (done)
-studyapp import-legacy                      # legacy/ -> DB: ledgers, Wikipedia topics, fuel-cell labels, article names (done; folder deleted)
-studyapp stats
-```
-
-`query` prints rank, score, `Book`/`Article`, the file hash (= `<hash>.pdf`) and the original file name; then journal · year · cited-by count (after `enrich`) and the best page with a snippet. Year/journal filters drop documents without article metadata (books).
+Every command with its options and examples: [docs/usage.md](docs/usage.md). **Keep it in step with `cli.py`** when adding or changing a command or option (and the README's command table for the common ones).
 
 ## Where files live
 
 - Articles: `../articles/<sha256>.pdf` (9,158).
 - Book PDFs: normally on the **external drive `D:\`** (9,355 files; `BOOK_ARCHIVE_DIR` in `.env`). `../Move-Pdf.ps1` moves them out of `../books/`, which is usually empty apart from `_original_names.json`. Ingest needs D:\ connected. `source_path` is always stored as `books/<sha>.pdf`, whichever of the two folders holds the file.
 - V4 data: `data/studyapp_v4.db` (SQLite, WAL), `data/vectors/` (the index). Both are git-ignored, and the repo has a GitHub remote.
+- `examples/PROMPT.txt`: the default input of `studyapp query` (moved from the repo root 2026-12-07).
 
 ## Setup and tests
 

@@ -1,4 +1,4 @@
-"""Document tags as the owner sees them, and the review queue (ARCHITECTURE.md L3).
+"""Document tags as the owner sees them, and the review queue (docs/architecture.md L3).
 
 The owner's verdicts live in tag_review, which no rebuild touches; they are
 applied when tags are read: a rejected tag disappears, an accepted one is

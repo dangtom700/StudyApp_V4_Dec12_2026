@@ -19,7 +19,7 @@
 Conference papers put `Keywords: a; b; c.` on one line, and "Journal
 Pre-proof" cover pages give `To appear in:` and `Received Date:` instead.
 Anything not found is left NULL. The keyword harvester is M1's step 1
-(ARCHITECTURE.md), pulled forward: raw author keywords only, no stemmed
+(docs/architecture.md), pulled forward: raw author keywords only, no stemmed
 fallback; they go to doc_keywords with concept_id NULL until M1 maps them.
 
 Incremental: a document is parsed again only when its doc_text changes

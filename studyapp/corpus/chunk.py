@@ -1,7 +1,7 @@
 """Split a document's text into ~1,000-word chunks, no overlap, with character offsets.
 
 V2 used 30% overlap, which inflates counts and gains nothing for tagging
-(ARCHITECTURE.md L1). Offsets point into doc_text.text, so a chunk's text is
+(docs/architecture.md L1). Offsets point into doc_text.text, so a chunk's text is
 always text[char_start:char_end].
 """
 from __future__ import annotations

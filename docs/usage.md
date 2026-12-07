@@ -1,0 +1,226 @@
+# Using StudyApp V4
+
+The day-to-day manual: adding downloads, running the pipeline, and every `studyapp` command.
+For what the stages compute and why, see [architecture.md](architecture.md).
+
+- [Folders and settings](#folders-and-settings)
+- [Adding new downloads](#adding-new-downloads)
+- [The pipeline script](#the-pipeline-script)
+- [Command reference](#command-reference)
+- [Your own data](#your-own-data)
+- [Things that catch you out](#things-that-catch-you-out)
+
+## Folders and settings
+
+StudyApp works on a **project folder** (`STUDYAPP_ROOT`) that holds the repo next to the PDFs and the vault:
+
+```
+<STUDYAPP_ROOT>/
+  StudyApp_V4_Dec12_2026/    this repo
+    data/studyapp_v4.db      the database (SQLite, WAL; git-ignored)
+    data/vectors/            the TF-IDF index and concept profiles
+    examples/PROMPT.txt      default input of `studyapp query`
+  articles/                  article PDFs, <sha256>.pdf once added
+  books/                     incoming book PDFs (library books can live on an archive drive)
+  notes/                     the Obsidian vault written by `export` and `prompts`
+```
+
+Settings live in `.env` at the repo root (copy [`.env.example`](../.env.example)):
+
+| Key | Meaning | Default |
+|---|---|---|
+| `STUDYAPP_ROOT` | the project folder; the only absolute path. Paths stored in the DB are relative to it | the folder containing the repo |
+| `V4_DB` | the database, relative to the repo unless absolute | `data/studyapp_v4.db` |
+| `ARTICLES_DIR`, `BOOKS_DIR` | the PDF folders, relative to `STUDYAPP_ROOT` | `articles`, `books` |
+| `BOOK_ARCHIVE_DIR` | an absolute folder where book PDFs are parked (e.g. an external drive). Books are looked for in `BOOKS_DIR` first, then here | `D:/` |
+
+A document's id is the `<sha256>` stem of its file name: the hash of its bytes when it was added. Every
+command that takes a document accepts that hash, a unique prefix of it, or a DOI.
+
+## Adding new downloads
+
+1. Drop new PDFs into `articles/` or `books/` under their download names. Anything not yet named
+   `<sha256>.pdf` counts as **incoming**.
+2. Run the whole pipeline (`scripts\run_pipeline.bat`) or just `studyapp add articles` / `studyapp add books`.
+3. Open `notes/` in Obsidian.
+
+`add` runs, in order: **dedupe** (incoming files already in the library are deleted, their names recorded
+first) → **compress** (Ghostscript, verified, never twice) → **hash** (rename to `<sha256>.pdf`) →
+**ingest** (text page by page) → **enrich** (article metadata and cited DOIs) → **vectors** (TF-IDF index).
+Each step also runs on its own. `--dry-run` shows what would happen and changes nothing.
+
+Ingesting books needs the archive drive connected, if you use one.
+
+## The pipeline script
+
+`scripts\run_pipeline.bat` (Windows) runs the stages below in order, each only if it is switched on.
+Every stage is incremental: it skips work whose inputs haven't changed, so a run on an unchanged library
+takes minutes. It stops at the first failing stage (exit code 1). Finished work isn't redone on the rerun.
+
+| Stage | Runs | On by default |
+|---|---|---|
+| `articles` | `add articles` | yes |
+| `books` | `add books` (skipped with a warning if the archive drive is missing) | yes |
+| `vocab` | concepts from article keywords | yes |
+| `profiles` | concept profiles and Wikipedia concepts (~3 min) | yes |
+| `tag` | concept tags per chunk and document (~16–21 min when it retags) | yes |
+| `related` | recommendation candidates per document (~4–5 min when inputs changed) | yes |
+| `fts` | full-text search index | yes |
+| `define` | mined definitions and Wikipedia leads (~16–25 min when the profiles changed) | yes |
+| `export` | the Obsidian vault | yes |
+| `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
+| `evalbooks` | fuel-cell book check (seconds) | no |
+| `eval` | article hold-out P@5 / R@10 (minutes) | no |
+| `review` | print the queue of doubtful tags | yes |
+| `stats` | corpus counts | yes |
+
+New articles change the keywords, so they trigger the whole chain (vocab → profiles → tag → define).
+New books alone skip `vocab`. Only the concept pages need `define`, so `-define` gives a quicker run and
+the definitions catch up on a later one.
+
+```
+scripts\run_pipeline.bat                      the stages switched on (RUN_ lines at the top of the script)
+scripts\run_pipeline.bat -books +evalbooks    switch stages off/on for this run
+scripts\run_pipeline.bat -all +fts +export    only these stages
+scripts\run_pipeline.bat --force define       redo one stage from scratch (also switches it on)
+scripts\run_pipeline.bat --dry-run            what `add` would do; change nothing
+scripts\run_pipeline.bat --log                stage output to logs\pipeline_<time>.log
+```
+
+Other options: `--offline` (ask Wikipedia nothing), `--jobs N` (worker processes, default 10),
+`--env NAME` (conda environment, default `StudyAppV4`), `--out DIR`, `--related N`, `--no-articles` and
+`--prune` (passed to `export`), `--keep-going` (carry on after a failed stage). `--help` lists everything.
+Edit the defaults in the `RUN_…` and option lines at the top of the script, but not while it is running:
+cmd.exe reads a batch file as it goes.
+
+## Command reference
+
+Run `studyapp <command> --help` for every option. Commands marked 🔒 take the run lock (see
+[below](#things-that-catch-you-out)).
+
+### Library intake
+
+```
+studyapp add articles|books [--dry-run] [--jobs N] [--preset ebook]   🔒 dedupe → compress → hash → ingest → enrich → vectors
+studyapp dedupe articles|books [--dry-run] [--threshold 0.95]          🔒 delete incoming files already in the library
+studyapp compress articles|books [--dry-run] [--library] [--preset P] [--limit N]   🔒 Ghostscript, in place
+studyapp hash articles|books [--dry-run]                               🔒 rename incoming files to <sha256>.pdf
+studyapp ingest articles|books [--force] [--jobs N] [--limit N]        🔒 extract text page by page
+studyapp vectors [--force]                                             🔒 tokenize and rebuild the TF-IDF index
+studyapp titles [--dry-run] [--force]                                  🔒 titles from the PDF metadata or first page
+studyapp sweep                                                         🔒 report library duplicates (changes nothing)
+```
+
+- **dedupe** compares each incoming file with the whole library in tiers: SHA-256 → file name → DOI →
+  text hash → fuzzy text match. A file-name or fuzzy match is overruled when the two DOIs differ.
+- **compress** never compresses a file twice (a ledger is kept in the DB). `--library` also compresses
+  library files never compressed before. `--force` ignores the ledger: it's lossy, so images degrade on
+  every pass.
+- **titles** completes article titles that download names cut at ~50–60 characters, and names documents
+  that arrived with no usable name. `add` already does this for new downloads.
+
+### Enrichment and citations
+
+```
+studyapp enrich [--force]                       🔒 article journal, year, dates, abstract, keywords + cited DOIs
+studyapp cite <doc>                             what a document cites and what cites it, within the library
+studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents cite most that you don't have
+```
+
+### Concepts
+
+```
+studyapp vocab [--force]                        🔒 M1: concepts from article keywords
+studyapp profiles [--force]                     🔒 M2: concept profiles + Wikipedia concepts (~3 min)
+studyapp define [--force] [--offline] [--jobs N]   🔒 M2: mined definitions, Wikipedia fallback (runs profiles first)
+studyapp concept <label|acronym> [--show 10]    a concept: definitions, labels, broader/narrower/related, top documents
+```
+
+Example: `studyapp concept PEMFC` shows the merged concept *proton exchange membrane fuel cell*, its
+spellings, definitions with their source page, and its top books and articles.
+
+### Tagging and review
+
+```
+studyapp tag [--force] [--jobs N]               🔒 M3: concept tags per chunk, rolled up per document
+studyapp tags <doc> [--top 20]                  a document's tags and where each starts
+studyapp review [--top 50]                      doubtful tags worth a look
+studyapp review accept|reject <doc> <concept>   your verdict, kept across every rebuild
+studyapp eval [--grid] [--share 0.2] | --books  🔒 tagger quality: article hold-out, or the fuel-cell book check
+```
+
+### Search and reading
+
+```
+studyapp search WORDS... [--concept C] [--kind book|article] [--year-from Y] [--year-to Y] [--top 20]
+studyapp query [FILE] [--top N] [--all] [--kind K] [--explain] [--year-from Y] [--year-to Y] [--journal TEXT] [--no-passages]
+studyapp recommend <doc> [--top 10] [--kind K] [--include-read]
+studyapp fts [--force]                          🔒 build the full-text index (incremental)
+studyapp related [--force]                      🔒 store every document's recommendation candidates
+```
+
+- **search** finds exact words: all words are required, a quoted group is a phrase, and FTS5 syntax
+  (`OR`, `NOT`, `NEAR`, `pem*`) works. Each hit shows its best page and sentence, plus concept facets. A
+  document that matches only in its reference list ranks last.
+  `studyapp search "cathode flooding" --kind book`
+- **query** ranks the library against a free-text prompt (essay length is fine) by TF-IDF cosine. The
+  prompt is read from a file, by default [`examples/PROMPT.txt`](../examples/PROMPT.txt), and lines starting with
+  `#` are ignored. It prints the rank, score, kind, hash and original name, then journal · year · cited-by
+  count and the best page with a snippet. Year and journal filters drop documents with no article
+  metadata (books).
+- **recommend** reads the candidates stored by `related`, skips documents you've marked read, favours
+  higher-rated ones and explains each pick ("shares *PEM fuel cell*, *thermal management*"). A document
+  added since the last `related` run has no list yet.
+
+### Obsidian vault and reading lists
+
+```
+studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   🔒 concept, book and article notes
+studyapp prompts [--vault DIR] [--top 30] [--no-passages]             🔒 a reading list per prompt note
+studyapp prompts --eval [--grid]                🔒 measure the prompt ranking on your ticks (writes nothing)
+studyapp prompts --import-baseline DIR | --import-list PROMPT FILE   🔒 V2/V3 results; a curated list as judgements
+```
+
+- **export** writes `notes/concepts/`, `notes/books/` and `notes/articles/` with frontmatter (doc id,
+  kind, DOI, tags) and relative links, so the concept notes act as a glossary. Text you write below a
+  note's marker line is kept on every export, and a renamed note keeps your text because notes are matched
+  by the id in their frontmatter. `--related N` adds N recommended documents to each note. `--prune`
+  deletes generated notes that are no longer produced and that you didn't write in.
+- **prompts** reads each note in `notes/prompts/` (a topic or project description) and writes
+  `notes/prompts/results/<name>.md`: 30 books and 30 articles with matching sections, shared concepts and
+  the best page. Tick entries `[x]` (relevant) or `[-]` (not relevant). Ticks are read back before each
+  run, and `[-]` entries leave the list.
+
+### Your notes and maintenance
+
+```
+studyapp meta <doc> [--status unread|reading|read] [--rating 1-5] [--note TEXT]
+studyapp stats
+studyapp import-legacy                          🔒 one-off V2/V3 import (done; finds nothing now)
+```
+
+## Your own data
+
+These are never rewritten by a rebuild. They are applied when results are read, so they take effect
+without one:
+- reading status, ratings and notes (`meta`);
+- tag verdicts (`review accept|reject`) and concepts you reject;
+- manual definitions;
+- prompt ticks in the vault;
+- text you write in vault notes below the marker.
+
+The database is also the only copy of 44 book texts whose PDFs no longer exist. **Back it up**
+(`data/studyapp_v4.db`, ~25 GB).
+
+## Things that catch you out
+
+- **One writing stage at a time.** Commands marked 🔒 take a lock file next to the DB. A second one exits
+  at once with "another studyapp stage is running (pid …: studyapp …)". Read-only commands, `meta` and
+  `review accept|reject` work during a run.
+- **A PDF that crashes or hangs the extractor** is reported as failed ("the extractor crashed on this
+  file" / "timed out after 600 s") while the rest are extracted. Failures aren't stored, so it is retried
+  on every `add`, costing up to 10 minutes each time: remove or replace the file.
+- **Wikipedia problems never stop `define`.** A page that can't be fetched counts as missing.
+  `--offline` skips Wikipedia entirely and still uses cached pages.
+- **`run_pipeline.bat` must keep CRLF line endings** (`.gitattributes` enforces it). cmd.exe can miss a
+  `:label` in an LF-only batch file.

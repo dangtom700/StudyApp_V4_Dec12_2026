@@ -58,7 +58,7 @@ ACRONYMS = _table([
     ("soc", "state of charge", 30), ("soc", "solid oxide cell", 6), ("fc", "fuel cell", 20),
 ])
 
-# The HANDOFF.md variant spread, in miniature.
+# The PEMFC variant spread from docs/findings.md ("Origins"), in miniature.
 PEMFC_VARIANTS = ["PEM fuel cell", "PEM fuel cells", "Proton exchange membrane fuel cell", "PEMFC",
                   "Proton exchange membrane fuel cells", "Polymer electrolyte membrane fuel cell",
                   "Proton exchange membrane fuel cell (PEMFC)"]

@@ -1,4 +1,4 @@
-"""Obsidian export (ARCHITECTURE.md L4; `studyapp export`).
+"""Obsidian export (docs/architecture.md L4; `studyapp export`).
 
     <out>/INDEX.md                    entry point: counts, the three folder indexes
     <out>/concepts/<label>.md         definition, aliases, broader/narrower/related, top books and articles

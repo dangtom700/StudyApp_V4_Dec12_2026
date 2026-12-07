@@ -1,4 +1,4 @@
-"""Wikipedia as a fallback (ARCHITECTURE.md L2 step 8).
+"""Wikipedia as a fallback (docs/architecture.md L2 step 8).
 
 (a) Definitions: the lead paragraph of the page named like an active concept
     that has no mined definition, kept only if it is about the concept's

@@ -11,7 +11,7 @@
     studyapp define            M2 mined definitions + Wikipedia leads (~25 min; runs profiles first)
     studyapp tag               M3 concept tags per chunk and document
     studyapp related           M4 recommendation candidates per document, stored (~5 min)
-    studyapp query [FILE]      rank books and articles against a prompt (default: PROMPT.txt)
+    studyapp query [FILE]      rank books and articles against a prompt (default: examples/PROMPT.txt)
     studyapp cite HASH         what a document cites, and what cites it, in the library
     studyapp missing           papers the library cites most but doesn't have
     studyapp search WORDS      full-text search (after `studyapp fts`), best page per document
@@ -191,7 +191,7 @@ def cmd_vocab(args) -> int:
             print(f"\n{r.keyword_uses:,} keyword uses -> {r.concepts:,} concepts, {r.active:,} active "
                   f"(in >= 3 articles); {r.labels:,} labels; {r.broader:,} broader and {r.related:,} related links; "
                   f"{r.acronym_pairs:,} acronym definitions; {r.reused_ids:,} concept ids kept from the last build")
-        # M1 acceptance checks (ARCHITECTURE.md).
+        # M1 acceptance checks (docs/architecture.md).
         short = conn.execute("SELECT count(*) FROM concept_labels WHERE length(label) <= 2").fetchone()[0]
         variants = ["pem fuel cell", "pemfc", "proton exchange membrane fuel cell",
                     "polymer electrolyte membrane fuel cell", "PEM fuel cells"]
@@ -1008,8 +1008,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_vectors)
 
     p = sub.add_parser("query", help="rank books and articles against a free-text prompt")
-    p.add_argument("prompt_file", nargs="?", type=Path, default=REPO_DIR / "PROMPT.txt",
-                   help="file holding the prompt; # lines are ignored (default: PROMPT.txt)")
+    p.add_argument("prompt_file", nargs="?", type=Path, default=REPO_DIR / "examples" / "PROMPT.txt",
+                   help="file holding the prompt; # lines are ignored (default: examples/PROMPT.txt)")
     p.add_argument("--top", type=int, default=20, help="show the top N results (default: 20)")
     p.add_argument("--all", action="store_true", help="show every matching document")
     p.add_argument("--kind", choices=["book", "article"], help="only books or only articles")

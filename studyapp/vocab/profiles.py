@@ -1,4 +1,4 @@
-"""Concept term profiles (ARCHITECTURE.md L2 step 6).
+"""Concept term profiles (docs/architecture.md L2 step 6).
 
 A concept's profile is the centroid of the TF-IDF vectors (the search index's
 own rows, `studyapp vectors`) of the articles that carry it as an author

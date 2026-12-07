@@ -1,4 +1,4 @@
-"""Concept tags per chunk (ARCHITECTURE.md L3), rolled up per document.
+"""Concept tags per chunk (docs/architecture.md L3), rolled up per document.
 
 Two signals per (chunk, concept):
 

@@ -1,1 +1,1 @@
-"""StudyApp V4. See ARCHITECTURE.md."""
+"""StudyApp V4. See docs/architecture.md."""

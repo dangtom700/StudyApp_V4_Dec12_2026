@@ -1,4 +1,4 @@
-"""Full-text index over chunk text (ARCHITECTURE.md L1 "FTS5"; `studyapp fts`).
+"""Full-text index over chunk text (docs/architecture.md L1 "FTS5"; `studyapp fts`).
 
 chunks_fts is contentless: it stores postings only, and a hit's text is read
 back from doc_text by the chunk's character offsets. rowid = chunk_id.

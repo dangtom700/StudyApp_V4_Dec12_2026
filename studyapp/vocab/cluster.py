@@ -1,4 +1,4 @@
-"""Merge keyword spellings into concepts (ARCHITECTURE.md L2 step 4).
+"""Merge keyword spellings into concepts (docs/architecture.md L2 step 4).
 
 Union-find over normalized keyword keys. Two keys join when:
 
@@ -38,7 +38,7 @@ from studyapp.text import _stem
 from studyapp.vocab.acronyms import AcronymTable
 from studyapp.vocab.normalize import MIN_LABEL_CHARS, label_key, normalize_keyword, singularize
 
-MIN_SUPPORT = 3            # articles, after merging (ARCHITECTURE.md)
+MIN_SUPPORT = 3            # articles, after merging (docs/architecture.md)
 MERGE_MIN_DOCS = 3         # a second expansion of an acronym must be this common...
 MERGE_MIN_SHARE = 0.05     # ...and this share of the acronym's uses
 _FUNCTION_WORDS = frozenset("a an and by for in of on the to with".split())

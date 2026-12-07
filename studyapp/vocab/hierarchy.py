@@ -1,4 +1,4 @@
-"""Relations between concepts (ARCHITECTURE.md L2 step 5).
+"""Relations between concepts (docs/architecture.md L2 step 5).
 
 broader:  a label that ends with another concept's label, word for word, is
           narrower than it: "nonlinear model predictive control" -> "model

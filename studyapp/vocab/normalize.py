@@ -1,4 +1,4 @@
-"""Keyword normalization (ARCHITECTURE.md L2 step 2).
+"""Keyword normalization (docs/architecture.md L2 step 2).
 
     "Proton-Exchange Membrane Fuel Cells (PEMFCs)"
         -> label "proton exchange membrane fuel cell", acronym "pemfc"

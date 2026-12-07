@@ -1,6 +1,6 @@
 """Schema, migrations and build_state fingerprints.
 
-Schema follows ARCHITECTURE.md "Schema (core)", with these additions:
+Schema follows docs/architecture.md "Schema (core)", with these additions:
 
 - doc_text: the full text each document's chunks point into (char offsets),
   chunk text = doc_text.text[start:end]. For PDF-extracted documents it is the

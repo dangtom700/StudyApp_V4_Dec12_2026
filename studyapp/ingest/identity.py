@@ -1,7 +1,7 @@
 """Document identity: SHA-256 ids, DOIs, titles and the provisional kind.
 
 doc_id is the SHA-256 of the PDF bytes; DOI and ISBN are attributes, never keys
-(ARCHITECTURE.md L1). The DOI helpers are ported from V3
+(docs/architecture.md L1). The DOI helpers are ported from V3
 src/modules/extract_text.py.
 """
 from __future__ import annotations
@@ -109,7 +109,8 @@ def completes(name: str, title: str) -> bool:
 
 def provisional_kind(doi: str | None, page_count: int | None) -> str:
     """kind of a PDF in the articles folder (the books folder is always 'book').
-    Not decided by folder alone (HANDOFF.md gotcha 2): a DOI means article;
+    Not decided by folder alone (some V3 "articles" were books, e.g. an
+    837-page file with no DOI): a DOI means article;
     otherwise a long file is a book."""
     if doi:
         return "article"

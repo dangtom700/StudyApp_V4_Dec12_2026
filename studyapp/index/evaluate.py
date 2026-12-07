@@ -1,4 +1,4 @@
-"""Tagger evaluation (ARCHITECTURE.md "Verification").
+"""Tagger evaluation (docs/architecture.md "Verification").
 
 Article hold-out (free labels): hide a random 20% of the articles that have
 active-concept keywords, build profiles from the other 80%, tag the hidden

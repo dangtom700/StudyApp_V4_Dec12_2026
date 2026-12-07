@@ -1,7 +1,8 @@
 """Paths (from .env) and thresholds.
 
 Only STUDYAPP_ROOT is absolute. Source paths are relative to it, and paths
-stored in the database are relative to it too (HANDOFF.md gotcha 7).
+stored in the database are relative to it too (V2 and V3 stored absolute
+Windows paths, which broke when folders moved).
 """
 from __future__ import annotations
 
@@ -12,10 +13,10 @@ from pathlib import Path
 REPO_DIR = Path(__file__).resolve().parent.parent
 
 # --- Thresholds -------------------------------------------------------------
-CHUNK_WORDS = 1000          # target chunk size, no overlap (ARCHITECTURE.md L1)
+CHUNK_WORDS = 1000          # target chunk size, no overlap (docs/architecture.md L1)
 CHUNK_MIN_TAIL_WORDS = 200  # a shorter last chunk is merged into the previous one
 EMPTY_TEXT_MIN_WORDS = 50   # fewer alphabetic words than this -> text_status='empty'
-BOOK_MIN_PAGES = 100        # provisional kind of a PDF without a DOI (HANDOFF.md gotcha 2)
+BOOK_MIN_PAGES = 100        # provisional kind of a PDF without a DOI (some V3 "articles" were books)
 
 
 def _read_env_file(path: Path) -> dict[str, str]:

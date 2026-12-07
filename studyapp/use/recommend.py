@@ -1,4 +1,4 @@
-"""Recommendations from a document you have (ARCHITECTURE.md L4; `studyapp recommend`).
+"""Recommendations from a document you have (docs/architecture.md L4; `studyapp recommend`).
 
 Reads the candidates `studyapp related` stored (index/related.py: text,
 concept and citation signals blended, at most MAX_PER_KIND per kind scoring

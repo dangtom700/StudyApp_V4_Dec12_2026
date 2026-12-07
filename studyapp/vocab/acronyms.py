@@ -1,4 +1,4 @@
-"""Acronym definitions from article text (ARCHITECTURE.md L2 step 3).
+"""Acronym definitions from article text (docs/architecture.md L2 step 3).
 
 Schwartz & Hearst (2003), "A simple algorithm for identifying abbreviation
 definitions in biomedical text": for every `long form (SHORT)`, the long form
