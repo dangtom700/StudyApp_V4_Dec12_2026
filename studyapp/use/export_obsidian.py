@@ -482,6 +482,8 @@ def export_vault(conn: sqlite3.Connection, out_dir: Path, *, pdf_dirs: PdfDirs |
                 "related concepts and the books and articles about it. Start here.")
     for kind in kinds:
         root.append(f"- [{FOLDER[kind].capitalize()}]({FOLDER[kind]}/INDEX.md): {result.notes[FOLDER[kind]]:,} notes")
+    if (out_dir / "prompts" / "results" / "INDEX.md").exists():      # `studyapp prompts` (use/export_prompts.py)
+        root.append("- [Reading lists](prompts/results/INDEX.md): one per prompt in `prompts/`, ranked by `studyapp prompts`")
     _write(out_dir / "INDEX.md", "\n".join(root) + "\n", result)
 
     for folder in FOLDER.values():

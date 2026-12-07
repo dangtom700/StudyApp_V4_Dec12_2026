@@ -34,6 +34,7 @@ set "RUN_RELATED=1"    & rem M4 recommendation candidates per document, stored (
 set "RUN_FTS=1"        & rem M4 full-text search index
 set "RUN_DEFINE=1"     & rem M2 mined definitions + Wikipedia leads (~25 min when the profiles changed)
 set "RUN_EXPORT=1"     & rem M4 Obsidian vault
+set "RUN_PROMPTS=1"    & rem reading lists for the prompts in the vault (notes\prompts), ~2 min
 set "RUN_EVALBOOKS=0"  & rem fuel-cell book check (a few seconds)
 set "RUN_EVAL=0"       & rem article hold-out P@5 / R@10 (minutes)
 set "RUN_REVIEW=0"     & rem print the review queue of doubtful tags
@@ -51,7 +52,7 @@ set "DRY_RUN=0"
 set "KEEP_GOING=0"     & rem 1: carry on after a failed stage
 set "LOG=1"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
 
-set "STAGES=articles books vocab profiles tag related fts define export evalbooks eval review stats"
+set "STAGES=articles books vocab profiles tag related fts define export prompts evalbooks eval review stats"
 for %%S in (%STAGES%) do set "FORCE_%%S=0"
 
 rem ---- arguments -------------------------------------------------------------
@@ -236,6 +237,12 @@ if "%FORCE_FTS%"=="1" set "CMD=!CMD! --force"
 call :run "M4 search index"
 exit /b !errorlevel!
 
+:stage_prompts
+set "CMD=prompts"
+if defined EXPORT_OUT set "CMD=!CMD! --vault "%EXPORT_OUT%""
+call :run "reading lists"
+exit /b !errorlevel!
+
 :stage_export
 set "CMD=export"
 if defined EXPORT_OUT set "CMD=!CMD! --out "%EXPORT_OUT%""
@@ -312,6 +319,7 @@ echo   related    [%RUN_RELATED%]  M4 stored recommendations, ~5 min when inputs
 echo   fts        [%RUN_FTS%]  M4 full-text search index
 echo   define     [%RUN_DEFINE%]  M2 definitions for concept pages, ~25 min when the profiles changed
 echo   export     [%RUN_EXPORT%]  M4 Obsidian vault
+echo   prompts    [%RUN_PROMPTS%]  reading lists for the prompts in the vault, ~2 min
 echo   evalbooks  [%RUN_EVALBOOKS%]  fuel-cell book check
 echo   eval       [%RUN_EVAL%]  article hold-out P@5 / R@10, minutes
 echo   review     [%RUN_REVIEW%]  print the review queue

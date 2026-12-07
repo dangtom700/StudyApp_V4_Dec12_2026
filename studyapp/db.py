@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -385,9 +385,33 @@ CREATE TABLE doc_related (
 ) WITHOUT ROWID;
 """
 
+# v15: prompt reading lists (`studyapp prompts`, use/prompts.py). The owner's
+# judgements of listed documents (ticks in the vault's results notes, or a
+# curated list imported once) are owner data: never rewritten by a rebuild,
+# applied when reading, and the test set for tuning the prompt ranker. The
+# V2/V3 results for the same prompts are kept as the baseline to compare with.
+SCHEMA_V15 = """
+CREATE TABLE prompt_judgments (
+    prompt  TEXT NOT NULL,             -- prompt key: the prompt note's file stem
+    doc_id  TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK(verdict IN ('relevant','irrelevant')),
+    source  TEXT NOT NULL CHECK(source IN ('owner','curated')),
+    at      TEXT NOT NULL,
+    PRIMARY KEY (prompt, doc_id)
+) WITHOUT ROWID;
+CREATE TABLE prompt_baseline (
+    prompt TEXT NOT NULL,
+    engine TEXT NOT NULL CHECK(engine IN ('v2','v3')),   -- v2: books, v3: articles
+    rank   INTEGER NOT NULL,
+    doc_id TEXT NOT NULL,
+    score  REAL,
+    PRIMARY KEY (prompt, engine, rank)
+) WITHOUT ROWID;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14]
+                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

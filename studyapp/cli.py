@@ -17,6 +17,7 @@
     studyapp search WORDS      full-text search (after `studyapp fts`), best page per document
     studyapp recommend HASH    documents to read next, with the reasons (from `related`)
     studyapp export            Obsidian vault: concept, book and article notes
+    studyapp prompts           reading lists for the prompts in the vault (notes/prompts), tuned by your ticks
     studyapp import-legacy     copy what V4 still reads from legacy/ into the database (once)
     studyapp stats             corpus counts
 """
@@ -658,6 +659,86 @@ def cmd_export(args) -> int:
     return 0
 
 
+def _fmt(x: float | None) -> str:
+    return "   -" if x is None else f"{x:4.2f}"
+
+
+def cmd_prompts(args) -> int:
+    from studyapp.use.export_prompts import export_prompts, prompt_files
+    from studyapp.use.prompts import Params, Ranker, evaluate, grid, import_baseline, import_list, read_spec
+    from studyapp.use.query import load_index
+    from studyapp.vocab.profiles import load_profiles, restrict
+
+    paths = load_paths()
+    vault = args.vault or paths.root / "notes"
+    if args.import_baseline:
+        conn = db.connect(paths.db)
+        try:
+            counts = import_baseline(conn, args.import_baseline)
+        finally:
+            conn.close()
+        print(f"imported the V2/V3 results of {len(counts)} lists ({sum(counts.values()):,} rows)")
+        return 0
+    if args.import_list:
+        prompt, file = args.import_list
+        conn = db.connect(paths.db)
+        try:
+            stored, missed = import_list(conn, prompt, Path(file))
+        finally:
+            conn.close()
+        print(f"{stored} documents from {file} stored as relevant for '{prompt}'")
+        for line in missed:
+            print(f"  [no unique match] {line}")
+        return 0
+
+    files = prompt_files(vault)
+    if not files:
+        raise SystemExit(f"no prompts in {vault / 'prompts'}: write one prompt per note there")
+    directory = index_dir(paths.db)
+    if not (directory / "doc_tfidf.npz").exists():
+        raise SystemExit("no index yet -- run `studyapp vectors` first")
+    index = load_index(directory)
+    readonly = args.eval or args.grid
+    conn = db.connect_readonly(paths.db) if readonly else db.connect(paths.db)
+    try:
+        profiles = None
+        if (directory / "concept_profiles.npz").exists():
+            active = {c for (c,) in conn.execute("SELECT concept_id FROM concepts WHERE status = 'active'")}
+            profiles = restrict(load_profiles(directory), active)
+        ranker = Ranker(conn, index, profiles)
+        if readonly:
+            specs = {f.stem: read_spec(f) for f in files}
+            if args.grid:
+                best = grid(conn, ranker, specs)
+                print("best parameters on the judged prompts (objective: recall@30, + precision@30 "
+                      "once there are 'not relevant' ticks):")
+                for score, params in best[:10]:
+                    print(f"  {score:.3f}  {params}")
+                print(f"  current: {Params()}")
+            rows = evaluate(conn, ranker, specs)
+            if not rows:
+                print("nothing judged yet: tick results in the vault, or `--import-list PROMPT FILE`")
+                return 0
+            print(f"\n{'prompt':32} {'kind':8} {'engine':6} {'P@10':>4} {'P@30':>4} {'R@30':>4} {'judged@30':>9} {'relevant':>8}")
+            for r in rows:
+                print(f"{r.prompt[:32]:32} {r.kind:8} {r.engine:6} {_fmt(r.p10)} {_fmt(r.p30)} {_fmt(r.r30)} "
+                      f"{r.judged30:9} {r.relevant:8}")
+            return 0
+        print(f"ranking {len(files)} prompts from {vault / 'prompts'} ...")
+        r = export_prompts(conn, ranker, vault, top=args.top, passages=not args.no_passages, progress=_progress)
+    finally:
+        conn.close()
+    print(f"\n  {r.prompts} reading lists: {r.written} written, {r.unchanged} unchanged")
+    if r.ticks_added or r.ticks_removed:
+        print(f"  your ticks: {r.ticks_added} recorded, {r.ticks_removed} withdrawn")
+    for path in r.skipped:
+        print(f"  [kept: your file, not overwritten] {path}")
+    for path in r.stale:
+        print(f"  [no prompt any more, kept] {path}")
+    print(f"open {vault / 'prompts' / 'results' / 'INDEX.md'}")
+    return 0
+
+
 def cmd_cite(args) -> int:
     from studyapp.corpus.citations import cited_by, cites
 
@@ -897,7 +978,7 @@ def cmd_stats(args) -> int:
 # stay usable while one runs; SQLite's busy timeout covers those.
 LOCKED_COMMANDS = frozenset({
     "add", "dedupe", "compress", "hash", "ingest", "enrich", "vectors", "titles", "sweep",
-    "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "import-legacy",
+    "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "prompts", "import-legacy",
 })
 
 
@@ -996,6 +1077,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("concept", nargs="?", help="concept label or acronym")
     p.add_argument("--top", type=int, default=50)
     p.set_defaults(func=cmd_review)
+
+    p = sub.add_parser("prompts", help="reading lists for the prompts in the vault (notes/prompts), tuned by your ticks")
+    p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
+    p.add_argument("--top", type=int, default=30, help="books and articles listed per prompt, each (default: 30)")
+    p.add_argument("--no-passages", action="store_true", help="skip locating the best page of each entry")
+    p.add_argument("--eval", action="store_true", help="measure the ranking on your judgements, against V2/V3; writes nothing")
+    p.add_argument("--grid", action="store_true", help="with --eval: search the ranking parameters on your judgements")
+    p.add_argument("--import-baseline", type=Path, metavar="DIR", help="store the V2/V3 results in DIR (*_output.txt, *_articles.txt)")
+    p.add_argument("--import-list", nargs=2, metavar=("PROMPT", "FILE"), help="store a curated reading list's entries as relevant")
+    p.set_defaults(func=cmd_prompts)
 
     p = sub.add_parser("cite", help="what a document cites and what cites it, within the library")
     p.add_argument("doc", help="file hash (or a unique prefix of it), or a DOI")

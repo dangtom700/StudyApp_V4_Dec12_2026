@@ -82,9 +82,11 @@ class QueryResult:
 
 
 def read_prompt(path: Path) -> str:
-    """The prompt file's text without blank or `#` comment lines."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return "\n".join(line for line in lines if not line.lstrip().startswith("#")).strip()
+    """The prompt's content (use/prompts.parse_prompt): `#` comment lines and a
+    header's bookkeeping (Repo, Period, ...) dropped, Topic/Goal/Anchor kept,
+    URLs, paths and dates removed."""
+    from studyapp.use.prompts import read_spec
+    return read_spec(path).text.strip()
 
 
 def prompt_vector(index: Index, text: str) -> tuple[np.ndarray, int, list[str]]:

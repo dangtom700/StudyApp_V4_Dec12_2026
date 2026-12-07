@@ -118,7 +118,7 @@ def _text_matrix(index: Index, pos: dict[str, int]) -> sp.csr_matrix:
     return (pick @ index.matrix.astype(np.float32)).tocsr()
 
 
-def _concept_matrices(conn: sqlite3.Connection, pos: dict[str, int]) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+def concept_matrices(conn: sqlite3.Connection, pos: dict[str, int]) -> tuple[sp.csr_matrix, sp.csr_matrix]:
     """S: each document's top concepts with their IDF weights (the seed side);
     B: every concept each document has (the candidate side). Columns are
     concept ids."""
@@ -175,7 +175,7 @@ def build_related(conn: sqlite3.Connection, index: Index, *, force: bool = False
     kind_masks = {k: np.array([kind_of.get(d) == k for d in ids]) for k in KINDS}
     m = _text_matrix(index, pos)
     mt = m.T.tocsr()
-    s, bm = _concept_matrices(conn, pos)
+    s, bm = concept_matrices(conn, pos)
     bt = bm.T.tocsr()
     seed_total = np.asarray(s.sum(axis=1)).ravel()
     seed_total[seed_total == 0] = 1.0

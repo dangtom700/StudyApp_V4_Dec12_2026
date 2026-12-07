@@ -3,7 +3,7 @@ import pytest
 from studyapp import cli
 
 
-@pytest.mark.parametrize("argv", [[], ["ingest"], ["vectors"], ["query"], ["stats"], ["dedupe"], ["sweep"], ["compress"], ["hash"], ["add"], ["enrich"], ["cite"], ["missing"], ["titles"], ["vocab"], ["concept"], ["profiles"], ["define"], ["tag"], ["related"], ["eval"], ["tags"], ["review"], ["fts"], ["search"], ["recommend"], ["meta"], ["export"], ["import-legacy"]])
+@pytest.mark.parametrize("argv", [[], ["ingest"], ["vectors"], ["query"], ["stats"], ["dedupe"], ["sweep"], ["compress"], ["hash"], ["add"], ["enrich"], ["cite"], ["missing"], ["titles"], ["vocab"], ["concept"], ["profiles"], ["define"], ["tag"], ["related"], ["eval"], ["prompts"], ["tags"], ["review"], ["fts"], ["search"], ["recommend"], ["meta"], ["export"], ["import-legacy"]])
 def test_every_command_parses_help(argv, capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main([*argv, "--help"])
@@ -29,4 +29,4 @@ def test_one_writing_stage_at_a_time(tmp_path, monkeypatch, capsys):
 def test_read_only_and_owner_commands_take_no_lock():
     for command in ("query", "search", "stats", "concept", "tags", "cite", "missing", "recommend", "meta", "review"):
         assert command not in cli.LOCKED_COMMANDS
-    assert "related" in cli.LOCKED_COMMANDS                                     # rewrites every document's list
+    assert "related" in cli.LOCKED_COMMANDS and "prompts" in cli.LOCKED_COMMANDS                                     # rewrites every document's list

@@ -4,7 +4,7 @@ One Python pipeline for ~9,400 books and ~9,200 articles: concepts are learned f
 
 ## Status (2026-12-06)
 
-The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported, recommendations stored; 203 tests). V2 and V3 have been deleted and everything V4 kept from them is in the DB; `legacy/` was deleted (2026-12-05).
+The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **built and tested**, plus three features V2/V3 never had: article metadata, a citation graph, and a passage locator. **M0–M4 are done on the full library** (search index built, vault exported, recommendations stored, prompt reading lists in the vault; 209 tests). V2 and V3 have been deleted and everything V4 kept from them is in the DB; `legacy/` was deleted (2026-12-05).
 
 | Stage | Module | State |
 |---|---|---|
@@ -27,6 +27,7 @@ The V2/V3 workflow (dedupe → compress → hash → ingest → query) is **buil
 | M4 concept pages | `use/concepts.py` | `studyapp concept` lists top books and articles (with page, author keyword / via narrower), owner verdicts applied |
 | M4 recommendations | `index/related.py`, `use/recommend.py` | **Done, stored** (2026-12-06, schema v14): `studyapp related` scores every pair on text cosine + shared concepts (IDF-weighted) + citations and stores, per document and kind, the best **30 scoring ≥ 0.25** in `doc_related`: **996,761 pairs** (320 near-copy) in **3.7 min**; a rerun on an unchanged library says "current" in seconds. `recommend` only reads: ~4 ms per seed (~0.2 s with the staleness check), against ~0.4 s plus a 128 MB index load before. Ratings, read status and MMR are applied when reading. Top-10s agree **91%** with the old live code (50 seeds). `export --related 10` took 11.4 min for the whole vault (was ~3 h on top of the export) |
 | M4 Obsidian export | `use/export_obsidian.py` | **Done**: `<STUDYAPP_ROOT>/notes` (= `../notes`), 4,310 concept + 9,425 book + 9,597 article notes (2026-12-06, 12.5 min); 427k links, 0 broken, 0 orphans as of 2026-12-05. Relative markdown links, aliases in frontmatter, owner text below the marker kept, unchanged files not rewritten |
+| prompt reading lists | `use/prompts.py`, `use/export_prompts.py` | **Done** (2026-12-06, schema v15): replaces V2/V3's `prompts/main.py`. The 31 prompts live in `../notes/prompts/` (owner notes, never written); `studyapp prompts` writes `prompts/results/<name>.md`: 30 books + 30 articles, each with matching sections, shared concepts and the best page (top 10). Ranking: damped prompt TF-IDF (stems in <5 documents dropped, term weights capped at the 0.8 quantile) + section coverage + prompt concepts + **title match**, weights from `--eval --grid`. Ticks `[x]`/`[-]` are read back into `prompt_judgments` (owner data) before each run; `[-]` leaves the list. The V2/V3 results are in `prompt_baseline` (top 50 each, 3,100 rows) and their top 10 missing from a list are shown for judging; the two curated lists are imported as judgements (75/81, 25/27 matched). On them, recall@30 for test engineer: books 0.12 → **0.25**, articles 0.09 → 0.16 (V2/V3 0.34 / 0.28, but the lists were picked from V2/V3's output). ~2 min for 31 prompts (ranking 28 s, the rest best pages) |
 | M5 (lazy re-extraction, ISBN, …) | | Not started |
 
 **Next, in this order** (stages that write can't overlap: the run lock refuses a second one; see Gotchas):
@@ -55,6 +56,7 @@ Code review findings and their fixes: [docs/code-reviews.md](docs/code-reviews.m
 - **Dedupe's fuzzy tier compares a long download with thousands of books:** its ±2% length band is on canonical text cut at 20,000 words, which every book reaches. Library sketches built on first use made the first `add` after the library build run for tens of minutes; `update_fingerprints` now builds the sketch with the text hash (a one-time backfill of rows without one, with progress, at the start of dedupe).
 - **A content digest must not depend on row order:** the tag fingerprint hashed the profile matrix row by row. When the topics moved from files (`sorted(glob)`, case-insensitive on Windows) to `wiki_topics` (`ORDER BY title`), identical profiles got a new digest and would have retagged the library (~21 min) for nothing. `profiles.digest` now sorts rows by concept id.
 - **Live recommendations didn't scale:** scoring one seed against the library cost ~0.4 s (the text product alone 0.2 s, the concept SQL 0.17 s), so `export --related 10` took ~3 h per run and nothing was reused. In blocks of 500 seeds the same products cost ~10 ms per document. Hence `related` stores candidates and `recommend` reads them. With the 0.25 floor, a citation alone (0.15) no longer makes a candidate; a pair also needs shared text or concepts.
+- **Long prompts break plain TF-IDF ranking:** over a 100–1,400-term prompt, a few rare words carry the score (the resume prompt's top book matched on *gitignore, github*; the wind-turbine prompt's on *superalloy*). Damping the prompt's term weights, scoring section coverage and the document's title fixed those. The title signal mattered most in the grid: V2's top books for a topic are mostly ones whose title names it. The curated lists are a biased test set (picked from V2/V3's top ~100), so ticks in the vault are the real one.
 - **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
 
 ## V2 and V3 were deleted (owner, 2026-12-04)
@@ -71,7 +73,7 @@ V4 runs on its own. Everything it needed from them:
 
 Drop new PDFs into `../articles/` or `../books/` under their download names. Anything not yet named `<sha256>.pdf` is "incoming".
 
-**Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → profiles → tag → related → fts → define → export → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
+**Whole pipeline:** `scripts\run_pipeline.bat` runs add articles → add books → vocab → profiles → tag → related → fts → define → export → prompts → stats, each only if switched on (`RUN_` lines at its top, or `+stage`/`-stage` per run, e.g. `-all +fts +export`; `--force STAGE`, `--dry-run`, `--offline`, `--jobs N`, `--log`; `--help` lists all). Every stage is incremental, so an unchanged library passes through in minutes. It skips `add books` with a warning when the book drive is missing, and stops at the first failing stage (exit code 1).
 
 Or stage by stage:
 
@@ -103,6 +105,9 @@ studyapp search WORDS... [--concept C] [--kind K] [--year-from Y] [--year-to Y] 
 studyapp recommend <hash|prefix|DOI> [--top N] [--kind K] [--include-read]   # what to read next, with reasons (reads `related`)
 studyapp meta <hash|prefix|DOI> [--status unread|reading|read] [--rating 1-5] [--note TEXT]   # owner data, never rebuilt
 studyapp export [--out DIR] [--no-articles] [--related N] [--prune]   # Obsidian vault (default <STUDYAPP_ROOT>/notes)
+studyapp prompts [--vault DIR] [--top 30]    # a reading list per prompt note in <vault>/prompts; reads your ticks back first
+studyapp prompts --eval [--grid]             # the prompt ranking vs V2/V3 on your judgements (read-only); --grid searches its weights
+studyapp prompts --import-baseline DIR | --import-list PROMPT FILE   # V2/V3 results; a curated list as judgements (done)
 studyapp import-legacy                      # legacy/ -> DB: ledgers, Wikipedia topics, fuel-cell labels, article names (done; folder deleted)
 studyapp stats
 ```
@@ -129,7 +134,7 @@ pytest                                # `sources` tests use the real data and sk
 - Checks and reports that must not write open the DB with `db.connect_readonly`.
 - `doc_id` = the `<sha256>.pdf` filename stem, which is the hash of the bytes when the file was named. It is never re-keyed when a file is compressed in place. DOI and ISBN are attributes, never keys.
 - Document text = pages joined by `\f`; chunk `char_start/char_end` index into `doc_text.text`.
-- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v14.
+- Schema changes go in a new `SCHEMA_Vn` migration in `db.py` (the DB holds real data). It is at v15.
 - Stages whose output refers to chunk ids (`fts`, `tags`) mark each document with `db.chunk_key` (text hash + `ingested_at`): re-extraction renumbers chunks even when the text is unchanged.
 - Export notes are matched by the `doc_id` / `concept_id` in their frontmatter, so a renamed note moves with the owner's text.
 - A stage fingerprints every input it reads (e.g. `tag`: vocab + vectors fingerprints + a digest of the profiles + its parameters), not only its parent's fingerprint. Files outside the DB that hold concept ids (`data/vectors/concept_profiles.npz`) are checked against `concepts` when loaded.

@@ -99,6 +99,8 @@ tag_review(doc_id, concept_id, verdict CHECK(verdict IN('accept','reject')), at)
 user_meta(doc_id, read_status, rating, notes, updated_at)            -- V2 book_user_meta pattern
 related_docs(num PK AUTOINCREMENT, doc_id UNIQUE)                    -- small keys for doc_related, never reused
 doc_related(seed, other, score, text_cos, concepts, cites, near_copy) -- stored recommendation candidates (v14)
+prompt_judgments(prompt, doc_id, verdict, source, at)                 -- owner's ticks on reading lists (v15), never rebuilt
+prompt_baseline(prompt, engine, rank, doc_id, score)                  -- the V2/V3 results for the same prompts (v15)
 build_state(stage PK, fingerprint)                                    -- V3 incremental-build pattern
 ```
 
@@ -169,6 +171,14 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
      A document added since the last build has no list: `recommend` says to run `studyapp related`, and the export leaves its Related section empty.
 
   Before stored candidates (2026-12-06), each query loaded the 128 MB index and scored the library live: ~0.4 s per document, ~3 h for a vault export. Tags are **not** spread along similarity edges (V2's `expand_degree` makes the over-connection problem worse).
+- **Prompt reading lists** (`use/prompts.py`, `use/export_prompts.py`, `studyapp prompts`): the owner writes topic and project prompts as notes in `notes/prompts/`; each gets a generated `notes/prompts/results/<name>.md`.
+  1. **Parse:** a `# Key: value` header keeps Topic/Project/Goal/Anchor (Goal and Anchor twice) and drops bookkeeping (Repo, Period, …). Sections come from headings, all-caps labels, or paragraphs. URLs, paths and dates are removed.
+  2. **Rank:** a blend of four signals, with weights from `--eval --grid`.
+     - text: prompt TF-IDF cosine, damped (rare stems dropped, term weights capped);
+     - coverage: section cosines, each normalised by its best document;
+     - concepts: the prompt's concepts, found the way the tagger finds them in a chunk;
+     - title: cosine with the document's title.
+  3. **Judge:** each entry is a checkbox (`[x]` relevant, `[-]` not relevant). Ticks are read back into `prompt_judgments` before each run, and `[-]` entries leave the list. The V2/V3 picks a list lacks are shown too, so both engines are judged on the same pool. `--eval` reports judged precision and recall for V4 against V2/V3.
 - **Obsidian export:** `notes/books/<title>.md` and `notes/concepts/<pref_label>.md`.
   - Notes get YAML frontmatter (doc_id, kind, doi/isbn, tags) and `[[concept]]` links, so the concept notes become the glossary.
   - This matches the habit in `articles/note/`.
