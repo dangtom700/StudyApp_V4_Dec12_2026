@@ -28,7 +28,8 @@ from studyapp.use.queue import best_book, knowledge
 from studyapp.vocab.define import WEAK_MINED
 
 DECK = "StudyApp"
-HEADER = ["#separator:tab", "#html:true", "#notetype:Basic", f"#deck:{DECK}", "#guid column:1", "#tags column:4"]
+HEADER = ["#separator:tab", "#html:true", "#notetype:Basic", f"#deck:{DECK}", "#guid column:1", "#tags column:4",
+          "#if matches:update current"]       # not the collection's last choice, which may be "keep both"
 
 
 @dataclass
@@ -44,9 +45,16 @@ def _field(text: str) -> str:
     return html.escape(" ".join(text.split()))
 
 
-def cards(conn: sqlite3.Connection) -> list[Card]:
-    """Definition cards by label, then acronym cards by acronym."""
+def cards(conn: sqlite3.Connection, ticks: dict[int, str | None] | None = None) -> list[Card]:
+    """Definition cards by label, then acronym cards by acronym. `ticks` (concept
+    -> verdict, None: unticked), the queue note's, override the stored ones: a
+    card imported by mistake can't be taken back by importing again."""
     verdicts = knowledge(conn)
+    for cid, v in (ticks or {}).items():
+        if v is None:
+            verdicts.pop(cid, None)
+        else:
+            verdicts[cid] = v
     labels = {c.concept_id: c.label for c in _load_concepts(conn)}
     chosen: dict[int, tuple[str, str | None, int | None]] = {}       # concept -> (text, doc, page)
     for cid, text, kind, doc, page, score in conn.execute(

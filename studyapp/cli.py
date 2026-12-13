@@ -975,16 +975,24 @@ def cmd_queue(args) -> int:
 
 
 def cmd_flashcards(args) -> int:
+    from studyapp.use.export_reports import concept_note_names
     from studyapp.use.flashcards import cards, write_anki
+    from studyapp.use.queue import knowledge, read_queue_ticks
 
     paths = load_paths()
     out = args.out or paths.db.parent / "anki.txt"
+    note = (args.vault or paths.root / "notes") / "reports" / "queue.md"
     conn = db.connect_readonly(paths.db)
     try:
-        result = cards(conn)
+        ticks = read_queue_ticks(note, lambda: concept_note_names(conn)) or {}
+        stored = knowledge(conn)
+        result = cards(conn, ticks)
     finally:
         conn.close()
     write_anki(result, out)
+    pending = sum(1 for cid, v in ticks.items() if stored.get(cid) != v)
+    if pending:
+        print(f"  your ticks in the queue note: {pending:,} not yet stored, applied here (`studyapp reports` stores them)")
     acronyms = sum(1 for c in result if "acronym" in c.tags)
     print(f"{len(result):,} cards ({len(result) - acronyms:,} definitions, {acronyms:,} acronyms) -> {out}")
     print("  in Anki: File > Import this file; importing it again updates the cards and keeps their reviews")
@@ -1351,6 +1359,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("flashcards", help="Anki cards for the concepts with a definition from your library (data/anki.txt)")
     p.add_argument("--out", type=Path, help="the file to write (default: data/anki.txt, next to the database)")
+    p.add_argument("--vault", type=Path, help="vault with reports/queue.md, whose ticks apply (default: <STUDYAPP_ROOT>/notes)")
     p.set_defaults(func=cmd_flashcards)
 
     p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, "

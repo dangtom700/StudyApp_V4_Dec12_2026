@@ -81,13 +81,20 @@ def test_acronym_cards(library):
     assert acr[f"studyapp-a{MPC}-MPC"].tags == ["studyapp", "open", "acronym"]
 
 
+def test_ticks_given_override_the_stored_ones(library):
+    guids = {c.guid for c in cards(library, ticks={MPC: "skip", SKIPPED: None})}
+    assert f"studyapp-c{MPC}" not in guids and f"studyapp-a{MPC}-MPC" not in guids
+    assert f"studyapp-c{SKIPPED}" in guids                                       # unticked: back
+
+
 def test_file_format(library, tmp_path):
     path = tmp_path / "anki.txt"
     write_anki(cards(library), path)
     lines = path.read_text(encoding="utf-8").split("\n")
-    assert lines[:6] == HEADER == ["#separator:tab", "#html:true", "#notetype:Basic", "#deck:StudyApp",
-                                   "#guid column:1", "#tags column:4"]
-    rows = [x for x in lines[6:] if x]
+    assert lines[:7] == HEADER == ["#separator:tab", "#html:true", "#notetype:Basic", "#deck:StudyApp",
+                                   "#guid column:1", "#tags column:4",
+                                   "#if matches:update current"]    # whatever the last import chose (review)
+    rows = [x for x in lines[7:] if x]
     assert len(rows) == 6 and all(x.count("\t") == 3 for x in rows)
     flot = next(x for x in rows if x.startswith(f"studyapp-c{FLOT}\t"))
     assert "&lt;b&gt; minerals &amp; ores by bubbles." in flot
@@ -98,7 +105,24 @@ def test_cli_flashcards(library, source_paths, monkeypatch, capsys, tmp_path):
     from studyapp import cli
     monkeypatch.setenv("V4_DB", str(source_paths.db))
     out = tmp_path / "x" / "anki.txt"                       # the folder doesn't exist yet
-    assert cli.main(["flashcards", "--out", str(out)]) == 0
+    assert cli.main(["flashcards", "--out", str(out), "--vault", str(tmp_path / "notes")]) == 0
     text = capsys.readouterr().out
     assert out.exists() and "3 definitions" in text and "3 acronyms" in text
     assert "flashcards" not in cli.LOCKED_COMMANDS
+
+
+def test_cli_flashcards_applies_the_queue_notes_unstored_ticks(library, source_paths, monkeypatch, capsys, tmp_path):
+    """A card imported by mistake can't be taken back by importing again (review finding)."""
+    from studyapp import cli
+    from studyapp.use.export_reports import export_reports
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    vault = tmp_path / "notes"
+    export_reports(library, vault)
+    note = vault / "reports" / "queue.md"
+    text = note.read_text(encoding="utf-8")
+    line = next(x for x in text.splitlines() if x.startswith("- [ ]") and "[Model predictive control](" in x)
+    note.write_text(text.replace(line, "- [-]" + line[5:]), encoding="utf-8")
+    out = tmp_path / "anki.txt"
+    assert cli.main(["flashcards", "--out", str(out), "--vault", str(vault)]) == 0
+    assert f"studyapp-c{MPC}\t" not in out.read_text(encoding="utf-8")
+    assert "not yet stored" in capsys.readouterr().out

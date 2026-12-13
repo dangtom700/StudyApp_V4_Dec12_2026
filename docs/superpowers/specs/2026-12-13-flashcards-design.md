@@ -18,7 +18,8 @@ own books and articles.
 - **Which concepts:**
   - Every active article concept with a mined definition scoring ≥ `define.WEAK_MINED` (0.2), the coverage
     report's "good". A manual definition also counts. That's about 1,730 concepts.
-  - Concepts the owner ticked `[-]` in the reading queue are left out. Known and open both get cards, tagged
+  - Concepts the owner ticked `[-]` in the reading queue are left out, including ticks in the note not yet
+    stored by `reports` (added after review: an imported card can't be taken back by importing again). Known and open both get cards, tagged
     `known` / `open`.
 - **Definition card:**
   - Front: the concept's label as the vault shows it.
@@ -29,7 +30,8 @@ own books and articles.
   that has a card. Tagged `acronym`.
 - **File:** `data/anki.txt`, Anki's text import:
   - header lines `#separator:tab`, `#html:true`, `#notetype:Basic`, `#deck:StudyApp`, `#guid column:1`,
-    `#tags column:4`;
+    `#tags column:4`, `#if matches:update current` (added after review: otherwise Anki uses the last import's
+    choice, and "keep both" would duplicate every card);
   - guids built from concept ids (`studyapp-c<id>`, `studyapp-a<id>-<acronym>`), so a re-import updates the
     cards and keeps their review history;
   - fields are HTML-escaped, with no tabs or newlines.

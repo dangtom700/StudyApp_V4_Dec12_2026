@@ -164,7 +164,7 @@ studyapp trends [--concept C] [--list rising|falling|new|steady|sparse] [--top 2
 
 ```
 studyapp queue [--top 20] [--vault DIR]        the concepts you haven't ticked, each with a book and an article
-studyapp flashcards [--out FILE]                Anki cards for the concepts your library defines (data/anki.txt)
+studyapp flashcards [--out FILE] [--vault DIR]  Anki cards for the concepts your library defines (data/anki.txt)
 ```
 
 - **queue** lists the gaps in what you know: active concepts that your articles' authors chose as keywords,
@@ -179,7 +179,7 @@ studyapp flashcards [--out FILE]                Anki cards for the concepts your
   `studyapp review reject <hash> <concept>`.
 - **flashcards** writes one Anki card per active concept learned from article keywords that has a definition
   from your library: a manual one, or a mined one scoring at least 0.2. Concepts with only a Wikipedia lead or
-  no definition get no card, nor do concepts ticked `[-]` in the queue. Front: the concept. Back: the
+  no definition get no card, nor do concepts ticked `[-]` in the queue note (also ticks not yet stored). Front: the concept. Back: the
   definition, the book or article and page it was mined from, and the queue's book to read more. Each acronym
   gets its own card (*MPC* → *Model predictive control*). Cards are tagged `known` or `open` from your queue
   ticks, and `acronym`. In Anki, *File → Import* the file (deck *StudyApp*). Each card is keyed to its concept
