@@ -139,11 +139,10 @@ def _extract_all(files: list[Path], jobs: int, window: int, verify_hash: bool, *
         return
     todo = deque(files)
     while todo:
-        pool = ProcessPoolExecutor(max_workers=jobs)
+        pool = _started(jobs, work)
         pending: deque = deque()            # (path, future), in input order
         hung = None                         # the file that ran past the timeout
         try:
-            _started(pool, work, jobs)
             while todo and len(pending) < max(window, jobs):
                 f = todo.popleft()
                 pending.append((f, pool.submit(work, f)))
@@ -175,14 +174,25 @@ def _ready(_work) -> None:
     imports that function's module in the worker."""
 
 
-def _started(pool: ProcessPoolExecutor, work, jobs: int) -> ProcessPoolExecutor:
-    """The pool once a worker is up and has imported `work`'s module, so a
+START_TIMEOUT = 120.0       # s for a new pool's workers to start; past it, the start-up hangs
+
+
+def _started(jobs: int, work) -> ProcessPoolExecutor:
+    """A pool whose workers are up and have imported `work`'s module, so a
     timeout measures extraction, not process start-up. On Windows a worker is
     a fresh Python: under load, starting one took longer than the tests' 4 s
-    timeout, and a healthy file or a crash was reported as timed out."""
-    for fut in [pool.submit(_ready, work) for _ in range(jobs)]:
-        fut.result()
-    return pool
+    timeout, and a healthy file or a crash was reported as timed out.
+    Best effort: a worker that dies or hangs while starting must not stop the
+    stage (review, 2026-12-13), so the pool is then replaced by a fresh one,
+    not warmed, and each file meets the failure as before."""
+    pool = ProcessPoolExecutor(max_workers=jobs)
+    try:
+        for fut in [pool.submit(_ready, work) for _ in range(jobs)]:
+            fut.result(timeout=START_TIMEOUT)
+        return pool
+    except (BrokenProcessPool, FutureTimeout):
+        _kill(pool)
+        return ProcessPoolExecutor(max_workers=jobs)
 
 
 def _isolate(pending, work, timeout: float, hung: Path | None) -> Iterator[Extracted]:
@@ -197,7 +207,7 @@ def _isolate(pending, work, timeout: float, hung: Path | None) -> Iterator[Extra
             if f == hung:                   # already waited for once: not again
                 yield _failed(f, f"extraction timed out after {timeout:.0f} s")
                 continue
-            single = single or _started(ProcessPoolExecutor(max_workers=1), work, 1)
+            single = single or _started(1, work)
             try:
                 yield single.submit(work, f).result(timeout=timeout)
             except BrokenProcessPool:

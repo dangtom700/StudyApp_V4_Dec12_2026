@@ -93,7 +93,9 @@ class Client:
             self._last = time.monotonic()
 
     def get(self, params: dict) -> dict | None:
-        """The decoded JSON response, or None if it never got through."""
+        """The decoded JSON response, or None if it never got through. `status`
+        is then the HTTP status that refused it (None: no answer, e.g. offline)."""
+        self.status = None
         url = self.api_url + "?" + urllib.parse.urlencode(params)
         backoff = INITIAL_BACKOFF
         for attempt in range(MAX_ATTEMPTS):
@@ -104,6 +106,7 @@ class Client:
                 with self.opener(req, timeout=30) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
+                self.status = e.code
                 if e.code != 429 and e.code < 500:
                     return None
                 retry = e.headers.get("Retry-After") if e.headers else None

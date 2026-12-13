@@ -5,7 +5,8 @@ The library's articles are recent (95% published 2025-2026, 2026-12-13), so
 decade-long trends can't come from their own dates: the window is half-years
 from FIRST_PERIOD on, dated by an article's accepted date, else its received
 date. Earlier ones are counted as `before`; ones with a year only can't be
-placed in a half-year and are `undated`.
+placed in a half-year and are `undated`, as are dates after today (a typo such
+as 2062 stretched the window and made nearly every concept falling).
 
 A concept's articles are those with it as an author keyword (what the field
 chose to call the work), minus the owner's rejected tags. Its share of a
@@ -97,6 +98,11 @@ class Trends:
 
 def trends(conn: sqlite3.Connection, today: date | None = None) -> Trends:
     today = today or date.today()
+    now = half_year(today.isoformat())
+
+    def placed(day: str | None) -> bool:
+        p = half_year(day)
+        return p is not None and p <= now
     rejected = {(d, c) for d, c in conn.execute("SELECT doc_id, concept_id FROM tag_review WHERE verdict = 'reject'")}
     labels = dict(conn.execute("SELECT concept_id, pref_label FROM concepts WHERE status = 'active'"))
     dated: dict[str, str] = {}                  # doc -> its date
@@ -104,7 +110,7 @@ def trends(conn: sqlite3.Connection, today: date | None = None) -> Trends:
     for doc_id, accepted, received in conn.execute(
             "SELECT m.doc_id, m.accepted, m.received FROM article_meta m JOIN documents d USING (doc_id) "
             "WHERE d.kind = 'article'"):
-        day = accepted if half_year(accepted) else received if half_year(received) else None
+        day = accepted if placed(accepted) else received if placed(received) else None
         if day:
             dated[doc_id] = day
         else:

@@ -230,3 +230,23 @@ def test_a_pdf_that_crashes_or_hangs_its_worker_fails_alone(tmp_path):
         "hang1": "extraction timed out after 4 s"}
     assert all(r.pages == [r.path.stem] for r in out if not r.error)       # the others all extracted
     assert time.monotonic() - t0 < 110      # the hung worker was killed (it sleeps 120 s); each pool's start-up isn't timed
+
+
+class _DiesWhenUnpickled:
+    """A work function that kills any worker that unpickles it: a worker that
+    can't start (a crash importing fitz, a paging file too small)."""
+    def __reduce__(self):
+        return (os._exit, (3,))
+
+
+def test_a_worker_that_dies_starting_fails_each_file_not_the_run(tmp_path):
+    """The pool warm-up (which keeps start-up out of the timeout) must not turn a
+    dying worker into an exception for the whole stage (review, 2026-12-13)."""
+    from studyapp.ingest.pdf import _extract_all
+    files = []
+    for n in ["a", "b"]:
+        (tmp_path / f"{n}.pdf").write_bytes(b"%PDF-1.4")
+        files.append(tmp_path / f"{n}.pdf")
+    out = list(_extract_all(files, jobs=2, window=2, verify_hash=False, work=_DiesWhenUnpickled(), timeout=20))
+    assert [r.path.stem for r in out] == ["a", "b"]
+    assert {r.error for r in out} == {"the extractor crashed on this file (its worker process died)"}

@@ -27,8 +27,8 @@ ITEMS = {
 class FakeCrossref:
     """Serves ITEMS for the DOIs in a filter=doi:a,doi:b request; others are absent, as on Crossref."""
 
-    def __init__(self, fail: int | None = None):
-        self.calls, self.asked, self.fail = 0, [], fail
+    def __init__(self, fail: int | None = None, reject: str | None = None):
+        self.calls, self.asked, self.fail, self.reject = 0, [], fail, reject     # reject: a DOI answered with 400
 
     def __call__(self, req, timeout=None):
         self.calls += 1
@@ -38,6 +38,8 @@ class FakeCrossref:
         query = urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)
         dois = [f.removeprefix("doi:") for f in query["filter"][0].split(",")]
         self.asked.append(dois)
+        if self.reject in dois:
+            raise urllib.error.HTTPError(req.full_url, 400, "bad filter", {}, None)
         items = [ITEMS[d.lower()] for d in dois if d.lower() in ITEMS]
         resp = io.BytesIO(json.dumps({"status": "ok", "message": {"items": items}}).encode())
         resp.__enter__ = lambda *a: resp
@@ -77,6 +79,23 @@ def test_a_failed_request_is_not_cached(v4, monkeypatch):
     assert r.failed == 1 and crossref.works(v4, ["10.1038/nature14539"]) == {}
     r = crossref.lookup(v4, ["10.1038/nature14539"], _client(FakeCrossref()))     # tried again next time
     assert r.found == 1
+
+
+def test_a_doi_crossref_rejects_doesnt_hold_back_its_batch(v4):
+    """One DOI answered 400 failed the 20 in its request, every run (review, 2026-12-13)."""
+    opener = FakeCrossref(reject="10.1/bad")
+    r = crossref.lookup(v4, ["10.1038/nature14539", "10.1/bad", "10.1/x1"], _client(opener))
+    assert opener.asked[1:] == [["10.1038/nature14539"], ["10.1/bad"], ["10.1/x1"]]    # then one at a time
+    assert (r.found, r.not_found, r.failed) == (1, 2, 0)
+    assert not crossref.works(v4, ["10.1/bad"])["10.1/bad"].found                   # cached: not asked again
+    assert crossref.lookup(v4, ["10.1/bad"], _client(FakeCrossref())).asked == 0
+
+
+def test_an_outage_is_not_split_into_single_requests(v4, monkeypatch):
+    monkeypatch.setattr(crossref.wikipedia.time, "sleep", lambda s: None)
+    opener = FakeCrossref(fail=503)
+    r = crossref.lookup(v4, ["10.1038/nature14539", "10.1/x1"], _client(opener))
+    assert r.failed == 2 and opener.calls == crossref.wikipedia.MAX_ATTEMPTS        # one request, retried
 
 
 def test_a_doi_with_a_comma_is_not_put_in_a_filter(v4):

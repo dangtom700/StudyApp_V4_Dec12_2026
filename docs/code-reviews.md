@@ -4,6 +4,29 @@ Findings from code reviews, what each one would have broken, and how it was reso
 Newest first. Severity: **important** = a bug introduced by the reviewed change;
 **pre-existing** = already there; **nit** = minor.
 
+## 2026-12-13: the six new features (coverage to flashcards) and the PDF-worker timing fix
+
+`/code-review high` over 2723675..c05ea2c: the concept coverage report, acquisition list with
+Crossref, concept trends, reading queue, flashcards, and the warm-up added to the PDF pool so a
+timeout no longer counts a worker's start-up. The flashcards branch had had its own review
+(queue-note ticks applied before they are stored; `#if matches:update current`). Tests: 270
+passed (6 new).
+
+| # | Severity | Where | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | important | `ingest/pdf.py` `_started` | The new warm-up waited with no timeout and outside the `BrokenProcessPool` handling: a worker dying while starting (a crash importing fitz, a paging file too small) stopped the whole stage, and one hanging at start-up stalled it, where before each file failed alone. | Best effort: a warm-up that breaks or passes `START_TIMEOUT` (120 s, its own limit: the extraction timeout brought the flake back) kills the pool and returns a fresh unwarmed one, i.e. the old behaviour. Test: a work function whose unpickling `os._exit`s the worker. |
+| 2 | important | `use/queue.py` `read_queue_ticks` | A queue note saved with a UTF-8 BOM read as "not ours": the owner's ticks were dropped, then overwritten by `reports`. | BOM stripped, as `_note_key` already did. |
+| 3 | important | same | Ticks were matched to the frontmatter ids by position whenever the line count matched: deleting a line and adding one of the owner's own put a tick on the next concept, stored as owner data. | Position only when every line's concept link agrees with it; otherwise by link, and a line without one is skipped. Costs `queue` / `flashcards` ~5 s (the note-name map). |
+| 4 | important | `corpus/crossref.py` `lookup` | A DOI Crossref refuses (400) failed its whole batch of 20, on every run (the batches are in a fixed order). | `Client.status` records the refusing HTTP status; a refused batch is asked one DOI at a time, and a DOI refused alone is cached as not found. An outage (5xx, offline) is not split. No failed batch in the first real run. |
+| 5 | important | `use/trends.py` | A date after today (a typo: 2062) stretched the half-years to it, and nearly every concept read as falling. | Counted as undated. None in the library today. |
+| 6 | nit | `use/queue.py` | A hand-broken frontmatter list (`json.loads`) crashes `reports`, `queue` and `flashcards`. | **Open.** |
+| 7 | nit | `use/export_reports.py` | After `export --no-articles`, report links to articles point to notes that don't exist, and a book's name can differ from the vault's. | **Open.** |
+| 8 | nit | `corpus/crossref.py` | Crossref titles keep JATS/MathML tags: shown raw, and they can hide a held book from the title match. | **Open.** |
+
+**Lesson:** fixing a flaky test in product code moves the failure, it doesn't remove it. The
+warm-up made the timeout honest but was itself a new place for the pool to break, outside the
+handling the old code had. And a check by position needs a check of what is at the position.
+
 ## 2026-12-06 (2): audit of what could break a pipeline run
 
 What could make a run fail, hang, lose data or write outside its folders, including from

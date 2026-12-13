@@ -183,10 +183,13 @@ def best_article(conn: sqlite3.Connection, concept_id: int) -> Source | None:
 def read_queue_ticks(path: Path, names: Callable[[], dict[str, int]] | None = None) -> dict[int, str | None] | None:
     """concept -> verdict (None: unticked) from the queue note; None when there is
     no note or it isn't one this program wrote. Lines are matched to the
-    frontmatter's concept ids by position; when the owner added or removed
-    lines, by the concept note each links to (`names()`: note name -> concept)."""
+    frontmatter's concept ids by position when every line's concept link
+    agrees with its position; otherwise by the concept note each links to
+    (`names()`: note name -> concept), and a line without one is skipped. By
+    position alone, deleting one line and adding another shifted the ticks onto
+    the wrong concepts (review, 2026-12-13)."""
     try:
-        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        text = path.read_text(encoding="utf-8").lstrip("\ufeff").replace("\r\n", "\n")   # an editor may add a BOM
     except FileNotFoundError:
         return None
     head = text.split(MARKER, 1)[0]
@@ -199,18 +202,16 @@ def read_queue_ticks(path: Path, names: Callable[[], dict[str, int]] | None = No
         if key in LISTS:
             listed.extend(json.loads(value))
     lines = [line for line in head[end:].splitlines() if _TICK_RE.match(line)]
-    by_position = len(lines) == len(listed)
-    by_name = {} if by_position or names is None else names()
+    links = [m.group(1) if (m := _CONCEPT_LINK_RE.search(line)) else None for line in lines]
+    by_name = names() if names is not None and any(links) else {}
+    linked = [by_name.get(unquote(link)) if link else None for link in links]
+    by_position = len(lines) == len(listed) and all(c is None or c == listed[i] for i, c in enumerate(linked))
     ticks: dict[int, str | None] = {}
     for i, line in enumerate(lines):
         mark = _TICK_RE.match(line).group(1)
         if mark not in VERDICT:
             continue                        # another status: left as it is
-        if by_position:
-            cid = listed[i]
-        else:
-            link = _CONCEPT_LINK_RE.search(line)
-            cid = by_name.get(unquote(link.group(1))) if link else None
+        cid = listed[i] if by_position else linked[i]
         if cid is not None:
             ticks[cid] = VERDICT[mark]
     return ticks

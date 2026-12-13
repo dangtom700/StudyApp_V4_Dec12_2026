@@ -164,3 +164,28 @@ def test_the_owner_table_survives_and_refuses_other_verdicts(library):
     import sqlite3
     with pytest.raises(sqlite3.IntegrityError):
         library.execute("INSERT INTO concept_knowledge VALUES (?, 'maybe', 'now')", (MPC,))
+
+
+NAMES = {"Model predictive control": MPC, "Flotation": FLOT, "Fuel cell": FC, "Model": MODEL}   # concept note names
+
+
+def test_ticks_survive_a_note_saved_with_a_bom(library, tmp_path):
+    """An editor may save UTF-8 with a BOM: the ticks were dropped, then overwritten (review)."""
+    export_reports(library, tmp_path / "notes")
+    path = _note(tmp_path)
+    _tick(path, "flotation", "x")
+    path.write_bytes("\ufeff".encode("utf-8") + path.read_bytes())
+    assert read_queue_ticks(path, lambda: NAMES)[FLOT] == "known"
+
+
+def test_a_line_moved_by_an_edit_is_read_by_its_link(library, tmp_path):
+    """One line deleted and one of the owner's added keep the count: by position,
+    flotation's tick went to the next concept (review)."""
+    export_reports(library, tmp_path / "notes")
+    path = _note(tmp_path)
+    _tick(path, "flotation", "x")
+    lines = [x for x in path.read_text(encoding="utf-8").split("\n") if "[Model](" not in x]
+    at = lines.index(next(x for x in lines if "[Model predictive control](" in x))
+    lines.insert(at, "- [ ] get this book from the library")
+    path.write_text("\n".join(lines), encoding="utf-8")
+    assert read_queue_ticks(path, lambda: NAMES) == {MPC: None, FLOT: "known", FC: "known"}

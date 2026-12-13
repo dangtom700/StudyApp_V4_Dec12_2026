@@ -95,21 +95,40 @@ def lookup(conn: sqlite3.Connection, dois: list[str], api: wikipedia.Client, *, 
     for i in range(0, len(askable), BATCH):
         batch = askable[i:i + BATCH]
         before = api.requests
-        data = api.get({"filter": ",".join(f"doi:{d}" for d in batch), "rows": str(BATCH), "select": FIELDS})
+        rows, failed = _ask(api, batch)
         result.requests += api.requests - before
         result.asked += len(batch)
-        items = (data or {}).get("message", {}).get("items") if isinstance(data, dict) else None
-        if items is None:
-            result.failed += len(batch)
-            continue
-        got = {w.doi: w for w in (parse_item(it) for it in items if it.get("DOI"))}
-        rows = [got.get(d) or Work(d, False) for d in batch]
+        result.failed += failed
         result.found += sum(1 for w in rows if w.found)
         result.not_found += sum(1 for w in rows if not w.found)
         _store(conn, rows)
         if progress:
             progress(min(i + BATCH, len(askable)), len(askable))
     return result
+
+
+def _ask(api: wikipedia.Client, batch: list[str]) -> tuple[list[Work], int]:
+    """(records to cache, DOIs that failed). When Crossref refuses a request
+    (a 4xx: a DOI its filter can't parse), the DOIs are asked one at a time, so
+    one bad DOI doesn't hold back the rest of its batch on every run, and a DOI
+    refused on its own is cached as not found (review, 2026-12-13). Anything
+    else that fails (offline, 5xx) is tried again on the next run."""
+    data = api.get({"filter": ",".join(f"doi:{d}" for d in batch), "rows": str(BATCH), "select": FIELDS})
+    items = (data or {}).get("message", {}).get("items") if isinstance(data, dict) else None
+    if items is not None:
+        got = {w.doi: w for w in (parse_item(it) for it in items if it.get("DOI"))}
+        return [got.get(d) or Work(d, False) for d in batch], 0
+    refused = api.status is not None and 400 <= api.status < 500 and api.status != 429
+    if not refused:
+        return [], len(batch)
+    if len(batch) == 1:
+        return [Work(batch[0], False)], 0
+    rows, failed = [], 0
+    for d in batch:
+        got_rows, got_failed = _ask(api, [d])
+        rows += got_rows
+        failed += got_failed
+    return rows, failed
 
 
 def works(conn: sqlite3.Connection, dois: list[str]) -> dict[str, Work]:

@@ -138,3 +138,16 @@ def test_report_note(library, tmp_path):
     assert text.index("## Rising") < text.index("Digital twin") < text.index("## Falling")
     assert "trends.md" in (tmp_path / "notes" / "reports" / "INDEX.md").read_text(encoding="utf-8")
     assert res.written == 5                                         # coverage, acquisitions, trends, queue, index
+
+
+def test_a_date_after_today_is_not_placed(library):
+    """One typo ('Accepted 3 May 2062') stretched the window to 2062 and made nearly
+    every concept falling (review, 2026-12-13): such a date counts as undated."""
+    doc = "f" * 64
+    library.execute("INSERT INTO documents(doc_id, kind, title, text_status, text_source, ingested_at) "
+                    "VALUES (?, 'article', 'typo', 'ok', 'pdf', 'now')", (doc,))
+    library.execute("INSERT INTO article_meta(doc_id, accepted) VALUES (?, '2062-05-03')", (doc,))
+    library.execute("INSERT INTO doc_keywords VALUES (?, 'kw', ?)", (doc, STEADY))
+    r = trends(library, today=TODAY)
+    assert r.periods == PERIODS and r.undated == 2
+    assert _by_id(r)[RISING].status == "rising"
