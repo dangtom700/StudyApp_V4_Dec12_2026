@@ -127,7 +127,8 @@ def _definition(conn: sqlite3.Connection, concept_id: int) -> tuple[str | None, 
 
 def _relations(conn: sqlite3.Connection, concept_id: int) -> tuple[list, list, list]:
     active = dict(conn.execute("SELECT concept_id, pref_label FROM concepts WHERE status = 'active'"))
-    pick = lambda rows: [(c, active[c]) for (c,) in rows if c in active and c != concept_id][:RELATED]  # noqa: E731
+    pick = lambda rows: [(c, active[c]) for c in dict.fromkeys(c for (c,) in rows)    # noqa: E731
+                         if c in active and c != concept_id][:RELATED]   # dict: related links are stored both ways
     broader = pick(conn.execute("SELECT dst FROM concept_relations WHERE src = ? AND rel = 'broader' "
                                 "ORDER BY weight DESC, dst", (concept_id,)))
     narrower = pick(conn.execute("SELECT src FROM concept_relations WHERE dst = ? AND rel = 'broader' "
@@ -146,7 +147,10 @@ def dossier(conn: sqlite3.Connection, concept_id: int, *, per: int = PER_SETTING
     rejected = {d for (d,) in conn.execute(
         "SELECT doc_id FROM tag_review WHERE concept_id = ? AND verdict = 'reject'", (concept_id,))}
     quotes: dict[str, Quote] = {}
-    seen: set[str] = set()      # DOIs: a paper held twice (173 in the library) is quoted and counted once
+    # DOIs: a paper held twice (173 in the library) is quoted and counted once; rejecting either copy rejects it
+    seen = {doi.lower() for (doi,) in conn.execute(
+        f"SELECT doi FROM documents WHERE doi IS NOT NULL AND doc_id IN ({','.join('?' * len(rejected))})",
+        list(rejected))} if rejected else set()
     for doc_id, title, doi, journal, year, accepted, received, abstract in conn.execute(
             "SELECT DISTINCT d.doc_id, d.title, d.doi, m.journal, m.year, m.accepted, m.received, m.abstract "
             "FROM doc_keywords k JOIN documents d USING (doc_id) LEFT JOIN article_meta m USING (doc_id) "
@@ -217,9 +221,9 @@ def _names(conn: sqlite3.Connection):
     return {c.concept_id: (c.label, c.name) for c in concepts}, {d.doc_id: d for d in docs}
 
 
-def write_dossier(conn: sqlite3.Connection, d: Dossier, vault: Path) -> tuple[Path, bool]:
-    """(the note's path, whether it was written: False when unchanged, or when a
-    file of the owner's, without the marker, holds that name)."""
+def write_dossier(conn: sqlite3.Connection, d: Dossier, vault: Path) -> tuple[Path, str]:
+    """(the note's path, "written" | "unchanged" | "skipped": a file of the
+    owner's, without the marker, holds that name and is never overwritten)."""
     concepts, docs = _names(conn)
 
     def concept(cid: int, label: str) -> str:
@@ -272,9 +276,10 @@ def write_dossier(conn: sqlite3.Connection, d: Dossier, vault: Path) -> tuple[Pa
     if d.book:
         pages = f", pp. {d.book.pages[0]}–{d.book.pages[1]}" if d.book.pages else ""
         lines += ["## Background reading", "", f"- {doc(d.book.doc_id, d.book.title or '')}{pages}", ""]
-    name = concepts[d.concept_id][1] if d.concept_id in concepts else safe_name(shown)
+    # a concept without a note: its id keeps the name its own ("u3si2 al" and "u3si2/al" are one safe name)
+    name = concepts[d.concept_id][1] if d.concept_id in concepts else f"{safe_name(shown)} (concept {d.concept_id})"
     path = vault / "dossiers" / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     result = ReportResult()
     _put(path, {"report": "dossier", "concept_id": d.concept_id, "concept": d.label}, "\n".join(lines), result)
-    return path, result.written > 0
+    return path, "skipped" if result.skipped else "written" if result.written else "unchanged"

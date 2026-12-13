@@ -987,14 +987,17 @@ def cmd_dossier(args) -> int:
             print(f"no concept has the label {args.concept!r} (try `studyapp search` or `studyapp concept`)")
             return 1
         d = dossier(conn, cid, per=args.per, settings=args.settings)
-        path, written = write_dossier(conn, d, vault)
+        path, status = write_dossier(conn, d, vault)
     finally:
         conn.close()
     settings = sum(1 for s in d.settings if s.count and s.concept_id is not None)
     missing = sum(1 for c in d.cited if c.doc_id is None)
     print(f"{d.label}: {d.articles:,} articles in {settings} settings; {len(d.cited)} most-cited works "
           f"({missing} not in the library)")
-    print(f"{'written' if written else 'unchanged'}: {path}")
+    if status == "skipped":
+        print(f"not written: {path} is your own file (no marker line); rename it and run again")
+        return 1
+    print(f"{status}: {path}")
     return 0
 
 

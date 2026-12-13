@@ -4,6 +4,25 @@ Findings from code reviews, what each one would have broken, and how it was reso
 Newest first. Severity: **important** = a bug introduced by the reviewed change;
 **pre-existing** = already there; **nit** = minor.
 
+## 2026-12-13 (2): the dossier
+
+A fresh reviewer over 169c633..2d9784d (`use/dossier.py`, `studyapp dossier`), every finding run
+before reporting. Two found important; #3 and #4 regraded from minor because they touch owner
+data. Tests: 284 passed (4 new).
+
+| # | Severity | Where | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | important | `write_dossier`, `cmd_dossier` | An owner's file without the marker under the dossier's name was rightly left alone, but the command said "unchanged": no dossier anywhere and no reason given. | Returns `written` / `unchanged` / `skipped`; skipped prints that it is the owner's file and exits 1. |
+| 2 | important | `_relations` | `related` links are stored both ways (880 rows); the note listed the other concept twice (413 active concepts, e.g. *Hydrogen recirculation* on *PEM fuel cell*). | Deduplicated in order. |
+| 3 | important | `dossier()` | With a paper held twice, rejecting the concept on one copy left the other quoted (the dedupe by DOI came after the reject check). | The rejected documents' DOIs are seen before the loop. |
+| 4 | important | `write_dossier` | Two concepts without a vault note can share a safe name (*u3si2 al* / *u3si2/al*): the second overwrote the first's note and the owner's text stayed under the wrong concept. | Such a note is named `<label> (concept <id>)`. |
+| 5 | nit | `write_dossier` | The note says "up to 15 per setting" whatever `--per` is. | **Open.** |
+| 6 | nit | `_SENTENCE_RE` | Splits after *vs.*, *Figs.*, *i.e.*: 31 of 10,790 quotes are fragments (`"11.4%)."`). | **Open.** |
+| 7 | nit | quotes | Only `[` `]` are escaped: 18 quotes carry `$…$`, `*`, `__` or `<`, which Obsidian may render as math or markup. | **Open.** |
+
+**Lesson:** a new rule (one paper per DOI) has to meet the old ones (the owner's rejects) in
+the same place; deduplicating after a filter makes the filter apply to only one copy.
+
 ## 2026-12-13: the six new features (coverage to flashcards) and the PDF-worker timing fix
 
 `/code-review high` over 2723675..c05ea2c: the concept coverage report, acquisition list with

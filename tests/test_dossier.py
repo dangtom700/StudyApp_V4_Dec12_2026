@@ -139,10 +139,43 @@ def test_a_copy_of_an_article_counts_once(library):
     assert [(c.doi, c.count) for c in d.cited][:2] == [("10.9/book", 3), ("10.9/missing", 2)]
 
 
+def test_related_both_ways_listed_once(library):
+    library.execute("INSERT INTO concept_relations VALUES (?, ?, 'related', 1.0)", (RL, MPC))   # stored both ways
+    assert [c for c, _ in dossier(library, MPC).related] == [RL]
+
+
+def test_rejecting_one_copy_rejects_the_paper(library):
+    copy = "c1" * 32
+    library.execute("INSERT INTO documents(doc_id, kind, title, doi, text_status, text_source, ingested_at) "
+                    "VALUES (?, 'article', 'Title a1', '10.1/A1', 'ok', 'pdf', 'now')", (copy,))
+    library.execute("INSERT INTO doc_keywords VALUES (?, 'kw1', ?)", (copy, MPC))
+    library.execute("INSERT INTO tag_review VALUES (?, ?, 'reject', 'now')", (A[1], MPC))
+    d = dossier(library, MPC)
+    assert d.articles == 8 and copy not in [q.doc_id for s in d.settings for q in s.quotes]
+
+
+def test_concepts_without_a_note_get_their_own_file(library, tmp_path):
+    library.executemany("INSERT INTO concepts VALUES (?, ?, 'article', 1, 'candidate')",
+                        [(8, "u3si2 al fuel"), (9, "u3si2/al fuel")])            # the same safe name
+    one, _ = write_dossier(library, dossier(library, 8), tmp_path)
+    two, _ = write_dossier(library, dossier(library, 9), tmp_path)
+    assert one != two and one.exists() and two.exists()
+
+
+def test_an_owners_file_is_never_overwritten(library, source_paths, monkeypatch, capsys, tmp_path):
+    mine = tmp_path / "dossiers" / "Model predictive control.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("my own notes\n", encoding="utf-8")
+    assert write_dossier(library, dossier(library, MPC), tmp_path)[1] == "skipped"
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    assert cli.main(["dossier", "MPC", "--vault", str(tmp_path)]) == 1
+    assert "your own file" in capsys.readouterr().out and mine.read_text(encoding="utf-8") == "my own notes\n"
+
+
 def test_the_note(library, tmp_path):
     vault = tmp_path / "notes"
-    path, written = write_dossier(library, dossier(library, MPC), vault)
-    assert written and path == vault / "dossiers" / "Model predictive control.md"
+    path, status = write_dossier(library, dossier(library, MPC), vault)
+    assert status == "written" and path == vault / "dossiers" / "Model predictive control.md"
     text = path.read_text(encoding="utf-8")
     assert "## Building (4 articles)" in text and "## Virtual power plant (3 articles)" in text
     assert '- "This study develops an adaptive MPC for heating." "Results show energy use fell by 18%."' in text
@@ -151,8 +184,8 @@ def test_the_note(library, tmp_path):
     assert "not in library" in text and "[Predictive Control](../books/" in text
     assert "## Other settings" not in text                          # empty: left out
     path.write_text(text + "\nmy synthesis\n", encoding="utf-8")
-    _, written = write_dossier(library, dossier(library, MPC), vault)
-    assert not written and path.read_text(encoding="utf-8").endswith("my synthesis\n") and MARKER in text
+    _, status = write_dossier(library, dossier(library, MPC), vault)
+    assert status == "unchanged" and path.read_text(encoding="utf-8").endswith("my synthesis\n") and MARKER in text
 
 
 def test_cli_dossier(library, source_paths, monkeypatch, capsys, tmp_path):
