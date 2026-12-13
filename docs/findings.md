@@ -60,6 +60,13 @@ and the tests.
 - **V2's fuel-cell book labels are keyword counts, not judgements:** its weak-signal "fuel-cell" books include petroleum, heavy-metal and power-engineering handbooks. `eval --books` reports recall per V2 `fc_signal` tier (≥2000: 84% in the top 10; <1000: 29%); only the strong tier is a real test.
 - **Books and articles score on different scales:** median inferred-tag score 0.60 for books vs 1.40 for articles (books' coverage fractions are smaller), so thresholds on raw scores need one value per kind (`REVIEW_BANDS`: each kind's p75–p90). Agreement with author keywords rises steadily with the score, with no knee to cut at.
 - **The article hold-out must drop page 1:** it prints the keywords being predicted. Chunks starting on page 1 are excluded, which also matches how books are tagged.
+- **`no-book` in the coverage report can be a tagging miss** (2026-12-13): *controllability* and *observability*
+  are tagged on no book, yet `search controllability --kind book` finds 3,000+ chunks and the concept's definitions
+  were mined from control textbooks (*Modern Digital Control Systems* p. 206). The concept was learned from 5
+  unrelated articles (fractional-order systems, blood glucose), and its profile doesn't match textbook chunks. A
+  thin concept whose definition comes from a book is worth checking before buying for it. Also, broad concepts
+  hold most documents by inheritance (`n_chunks` 0): *observer* has 373 of its 388 that way, so coverage counts a
+  document substantive for a broad concept when it is for a narrower one.
 
 ## Ranking
 
