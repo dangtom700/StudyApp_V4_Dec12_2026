@@ -46,6 +46,11 @@ and the tests.
 - **Book typesetting breaks DOIs:** U+2010 hyphens serve both as real DOI hyphens (`978‐1‐4939…`) and as line-break hyphens (`j.heli‐` ⏎ `yon`); after a letter it's treated as a break. A DOI suffix with no digit is a stub (all 352 such DOIs with ≥3 citers were). `CITATIONS_VERSION` 3.
 - **Zero-width spaces inside DOIs** (U+200B, inserted by some book publishers for line breaking) broke 65k of the 918k citations from 746 documents; regex `\s` doesn't match them. Citations strip them first (`CITATIONS_VERSION` 2). Inside words they are negligible (0.001%), so text wasn't re-extracted.
 - **Reference lists win naive passage search** (they are dense with the query's terms). A chunk with ≥30 citation markers per 1,000 words is treated as references: ~99% caught, ~2.5% of body chunks flagged (400-article sample).
+- **Some cited DOIs are cut short or not Crossref's** (2026-12-13, `studyapp crossref`): of the 3,854 papers cited by ≥ 5
+  documents and missing, Crossref knew 3,729. Most of the other 125 are arXiv DOIs (`10.48550/…`, registered with
+  DataCite, not Crossref) or DOIs cut at a line break by citation extraction (`10.1007/978-3`, `10.1002/978111`:
+  book DOIs ending in an ISBN). The cut ones are an `enrich` extraction issue, not fixed yet; the acquisition list
+  shows them with their citing reference's text.
 
 ## Vocabulary and definitions
 
