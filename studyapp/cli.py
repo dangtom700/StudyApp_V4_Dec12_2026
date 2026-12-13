@@ -890,6 +890,59 @@ def cmd_acquisitions(args) -> int:
     return 0
 
 
+def cmd_trends(args) -> int:
+    import csv
+
+    from studyapp.use.trends import RECENT, sparkline, trends
+    from studyapp.vocab.build import find_concept
+
+    conn = db.connect_readonly(load_paths().db)
+    try:
+        r = trends(conn)
+        cid = None
+        if args.concept:
+            cid = find_concept(conn, args.concept)
+            if cid is None:
+                raise SystemExit(f"no concept has the label {args.concept!r}")
+    finally:
+        conn.close()
+    head = [p + ("*" if p == r.partial else "") for p in r.periods]
+    if args.csv:
+        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["concept_id", "label", "status", "change_log2", "first", "recent", "base", *r.periods])
+            w.writerows([t.concept_id, t.label, t.status, f"{t.change:.3f}", t.first or "", t.recent, t.base, *t.counts]
+                        for t in r.concepts)
+        print(f"{len(r.concepts):,} concepts, articles per half-year -> {args.csv}")
+        return 0
+    print("Dated articles per half-year" + (" (* still running)" if r.partial else "") + ":")
+    print("  " + "  ".join(f"{p:>7}" for p in head))
+    print("  " + "  ".join(f"{n:>7,}" for n in r.articles))
+    print(f"  ({r.before:,} dated before {r.periods[0]}, {r.undated:,} with a year only)")
+
+    def line(t) -> str:
+        return (f"  {sparkline(t.shares)}  x{2 ** t.change:5.1f}  {t.recent:>4} / {t.base:<4}  {t.label}")
+
+    if cid is not None:
+        t = next((t for t in r.concepts if t.concept_id == cid), None)
+        if t is None:
+            print(f"\nno dated article has it as an author keyword")
+            return 0
+        print(f"\n{t.label}: {t.status}, first article {t.first or '-'}")
+        print("  " + "  ".join(f"{p:>7}" for p in head))
+        print("  " + "  ".join(f"{c:>7,}" for c in t.counts))
+        print("  " + "  ".join(f"{s:>7.1%}" for s in t.shares))
+        print(f"  {sparkline(t.shares)}   last {RECENT} half-years vs the ones before: x{2 ** t.change:.1f}")
+        return 0
+    lists = [args.list] if args.list else ["rising", "falling", "new"]
+    for status in lists:
+        items = r.listed(status)
+        print(f"\n{status} ({len(items):,}); sparkline per concept, change in share, articles now / before:")
+        for t in items[:args.top]:
+            print(line(t))
+    return 0
+
+
 def cmd_reports(args) -> int:
     from studyapp.use.export_reports import export_reports
 
@@ -1236,7 +1289,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--csv", type=Path, help="write every paper to this CSV file instead")
     p.set_defaults(func=cmd_acquisitions)
 
-    p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions)")
+    p = sub.add_parser("trends", help="concepts rising, falling and new in the articles you collect, by half-year")
+    p.add_argument("--concept", help="one concept's half-years (any label or acronym)")
+    p.add_argument("--list", choices=["rising", "falling", "new", "steady", "sparse"], help="only this list")
+    p.add_argument("--top", type=int, default=20, help="concepts per list (default: 20)")
+    p.add_argument("--csv", type=Path, help="write every concept's articles per half-year to this CSV file")
+    p.set_defaults(func=cmd_trends)
+
+    p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, trends)")
     p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
     p.add_argument("--min", type=int, default=5, help="acquisitions: papers cited by at least N documents (default: 5)")
     p.set_defaults(func=cmd_reports)

@@ -3,7 +3,7 @@ import pytest
 from studyapp import cli
 
 
-@pytest.mark.parametrize("argv", [[], ["ingest"], ["vectors"], ["query"], ["stats"], ["dedupe"], ["sweep"], ["compress"], ["hash"], ["add"], ["enrich"], ["cite"], ["missing"], ["titles"], ["vocab"], ["concept"], ["profiles"], ["define"], ["tag"], ["related"], ["eval"], ["prompts"], ["tags"], ["review"], ["fts"], ["search"], ["recommend"], ["meta"], ["export"], ["import-legacy"], ["coverage"], ["reports"], ["crossref"], ["acquisitions"]])
+@pytest.mark.parametrize("argv", [[], ["ingest"], ["vectors"], ["query"], ["stats"], ["dedupe"], ["sweep"], ["compress"], ["hash"], ["add"], ["enrich"], ["cite"], ["missing"], ["titles"], ["vocab"], ["concept"], ["profiles"], ["define"], ["tag"], ["related"], ["eval"], ["prompts"], ["tags"], ["review"], ["fts"], ["search"], ["recommend"], ["meta"], ["export"], ["import-legacy"], ["coverage"], ["reports"], ["crossref"], ["acquisitions"], ["trends"]])
 def test_every_command_parses_help(argv, capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main([*argv, "--help"])

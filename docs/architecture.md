@@ -66,7 +66,7 @@ studyapp/
                    profiles.py, definitions.py, wikipedia.py, define.py (`profiles` + `define`)
   index/           tagger.py (chunk scoring), rollup.py, review.py, evaluate.py, related.py (stored recommendations)
   use/             query.py, passages.py, search.py, concepts.py, recommend.py, prompts.py,
-                   coverage.py, acquisitions.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
+                   coverage.py, acquisitions.py, trends.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
 tests/             one test module per area; golden/ holds the frozen V3 tokenizer output
 scripts/           run_pipeline.bat (the whole pipeline, stage by stage)
 ```
@@ -195,6 +195,9 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
   - Each paper lists the concepts ≥ 2 of its citers share, marks those with no substantive book as *thin*, and shows its Crossref record (title, venue, year, type, authors, world-wide citations) or else a citing reference's text.
   - *Maybe in the library*: a library document of the same kind whose title (also the title inside a library-genesis download name, and without a subtitle) equals the Crossref title. Books carry no DOI, so `missing` can't see that a cited book is held; requiring the kind keeps the article *Deep learning* off the book of that name.
   - Crossref: `/works?filter=doi:a,doi:b` with 20 DOIs per request, 1 request/s, through the Wikipedia client (throttling, Retry-After, never raising), generic User-Agent, no contact details. Every DOI asked is cached, found or not; a failed request caches nothing.
+- **Concept trends** (`use/trends.py`, `studyapp trends`; `notes/reports/trends.md`): each active concept's share, per half-year from 2023H1, of the dated articles with an author keyword. An article is dated by its accepted date, else its received date; a year alone can't be placed. The owner's tag rejections apply.
+  - `change` = log2 of the share over the last 2 half-years against the 4 before (+0.001 on both): rising ≥ +1, falling ≤ −1; *new* = no earlier dated article and ≥ 5 recent; *sparse* = < 8 in both windows. A half-year ending after today is partial.
+  - Shares, not counts: the library grew from ~150 to ~2,400 articles a half-year, so every count rises (PEM fuel cell: 25 → 81 articles, 16% → 3% of them). And the window is recent because the articles are: 95% were published in 2025–2026 (2026-12-13).
 - **Obsidian export:** `notes/books/<title>.md` and `notes/concepts/<pref_label>.md`.
   - Notes get YAML frontmatter (doc_id, kind, doi/isbn, tags) and `[[concept]]` links, so the concept notes become the glossary.
   - This matches the habit in `articles/note/`.

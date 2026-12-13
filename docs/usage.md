@@ -70,7 +70,7 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 | `export` | the Obsidian vault | yes |
 | `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
 | `crossref` | look up the papers you cite but lack on Crossref (cached; skipped with `--offline`) | yes |
-| `reports` | report notes in the vault: coverage and acquisitions (under a minute) | yes |
+| `reports` | report notes in the vault: coverage, acquisitions and trends (under a minute) | yes |
 | `evalbooks` | fuel-cell book check (seconds) | no |
 | `eval` | article hold-out P@5 / R@10 (minutes) | no |
 | `review` | print the queue of doubtful tags | yes |
@@ -133,7 +133,7 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents c
 
 ```
 studyapp coverage [--top 30] [--flag F] [--csv FILE]   concepts with high demand and few substantive sources
-studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage.md and acquisitions.md, linked to the concept notes
+studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage, acquisitions and trends, linked to the concept notes
 ```
 
 - **coverage** ranks every active concept by *demand* (articles whose authors chose it as a keyword)
@@ -144,6 +144,20 @@ studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage.md
   substantive book), `few-sources` (at most 2 substantive documents). `--flag no-book` lists only those;
   `--csv` writes every concept with all its counts. It only reads, so it works during a pipeline run.
   Generic keywords that rank high (*renewable*, *experimental*) are candidates for a vocabulary fix.
+
+### What is rising
+
+```
+studyapp trends [--concept C] [--list rising|falling|new|steady|sparse] [--top 20] [--csv FILE]
+```
+
+- **trends** counts, per half-year from 2023H1, the articles that have a concept as an author keyword
+  (dated by accepted date, else received date), as a share of that half-year's articles, and compares the
+  last 2 half-years with the 4 before: **rising** (share at least doubled), **falling** (at least halved),
+  **new** (no earlier article, at least 5 now), **sparse** (fewer than 8 articles in all). The current
+  half-year is marked `*`. `--concept PEMFC` shows one concept's counts and shares. These are trends in
+  what you collect: a batch of downloads on one topic shows up as rising. Your articles are nearly all from
+  2025–2026, so there is no decade-long view. Reads only.
 
 ### What to get next
 

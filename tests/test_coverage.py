@@ -133,11 +133,11 @@ def test_report_note_links_concept_notes_and_keeps_owner_text(library, tmp_path)
     assert {"Flotation", "Pem fuel cell", "entropy"} <= _concept_links(text)
     assert text.index("Flotation") < text.index("Pem fuel cell")            # thinnest first
     assert (vault / "reports" / "INDEX.md").exists()
-    assert res.written == 3 and MARKER in text            # coverage, acquisitions, index
+    assert res.written == 4 and MARKER in text            # coverage, acquisitions, trends, index
 
     note.write_text(text + "\nmy plan: buy a flotation book\n", encoding="utf-8")
     res = export_reports(library, vault)
-    assert res.unchanged == 3 and res.written == 0                         # nothing changed: nothing rewritten
+    assert res.unchanged == 4 and res.written == 0                         # nothing changed: nothing rewritten
     assert note.read_text(encoding="utf-8").endswith("my plan: buy a flotation book\n")
 
 
