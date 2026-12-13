@@ -35,7 +35,8 @@ set "RUN_FTS=1"        & rem M4 full-text search index
 set "RUN_DEFINE=1"     & rem M2 mined definitions + Wikipedia leads (~25 min when the profiles changed)
 set "RUN_EXPORT=1"     & rem M4 Obsidian vault
 set "RUN_PROMPTS=1"    & rem reading lists for the prompts in the vault (notes\prompts), ~2 min
-set "RUN_REPORTS=1"    & rem report notes in the vault (notes\reports): concept coverage, seconds
+set "RUN_CROSSREF=1"   & rem look up the papers you cite but lack on Crossref (cached; asks only new DOIs)
+set "RUN_REPORTS=1"    & rem report notes in the vault (notes\reports): coverage, acquisitions
 set "RUN_EVALBOOKS=0"  & rem fuel-cell book check (a few seconds)
 set "RUN_EVAL=0"       & rem article hold-out P@5 / R@10 (minutes)
 set "RUN_REVIEW=1"     & rem print the review queue of doubtful tags
@@ -44,7 +45,7 @@ set "RUN_STATS=1"      & rem corpus counts at the end
 rem ---- options ---------------------------------------------------------------
 set "ENV=StudyAppV4"   & rem conda environment
 set "JOBS=10"          & rem worker processes for add, define, tag, eval (12 logical cores here)
-set "OFFLINE=0"        & rem 1: define asks Wikipedia nothing (cached pages still used)
+set "OFFLINE=0"        & rem 1: define asks Wikipedia nothing (cached pages still used), crossref asks nothing
 set "EXPORT_OUT="      & rem empty: <STUDYAPP_ROOT>\notes
 set "EXPORT_ARTICLES=1"& rem 0: export books and concepts only
 set "EXPORT_RELATED=25" & rem N recommended documents per note (read from the related stage: seconds)
@@ -53,7 +54,7 @@ set "DRY_RUN=0"
 set "KEEP_GOING=0"     & rem 1: carry on after a failed stage
 set "LOG=0"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
 
-set "STAGES=articles books vocab profiles tag related fts define export prompts reports evalbooks eval review stats"
+set "STAGES=articles books vocab profiles tag related fts define export prompts crossref reports evalbooks eval review stats"
 for %%S in (%STAGES%) do set "FORCE_%%S=0"
 
 rem ---- arguments -------------------------------------------------------------
@@ -244,6 +245,13 @@ if defined EXPORT_OUT set "CMD=!CMD! --vault "%EXPORT_OUT%""
 call :run "reading lists"
 exit /b !errorlevel!
 
+:stage_crossref
+set "CMD=crossref"
+if "%OFFLINE%"=="1" set "CMD=!CMD! --offline"
+if "%FORCE_CROSSREF%"=="1" set "CMD=!CMD! --force"
+call :run "Crossref records of missing papers"
+exit /b !errorlevel!
+
 :stage_reports
 set "CMD=reports"
 if defined EXPORT_OUT set "CMD=!CMD! --vault "%EXPORT_OUT%""
@@ -327,7 +335,8 @@ echo   fts        [%RUN_FTS%]  M4 full-text search index
 echo   define     [%RUN_DEFINE%]  M2 definitions for concept pages, ~25 min when the profiles changed
 echo   export     [%RUN_EXPORT%]  M4 Obsidian vault
 echo   prompts    [%RUN_PROMPTS%]  reading lists for the prompts in the vault, ~2 min
-echo   reports    [%RUN_REPORTS%]  report notes in the vault: coverage, seconds
+echo   crossref   [%RUN_CROSSREF%]  Crossref records of the papers you cite but lack (online, cached)
+echo   reports    [%RUN_REPORTS%]  report notes in the vault: coverage, acquisitions
 echo   evalbooks  [%RUN_EVALBOOKS%]  fuel-cell book check
 echo   eval       [%RUN_EVAL%]  article hold-out P@5 / R@10, minutes
 echo   review     [%RUN_REVIEW%]  print the review queue
@@ -337,9 +346,9 @@ echo   +stage / -stage    switch a stage on / off for this run; +all / -all for 
 echo                      e.g.  -all +fts +export      only the search index and the vault
 echo.
 echo Options:
-echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, profiles, tag, related, fts, define
+echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, profiles, tag, related, fts, define, crossref
 echo   --dry-run          run only the add stages, as a dry run: list what would happen, change nothing
-echo   --offline          define asks Wikipedia nothing
+echo   --offline          define asks Wikipedia nothing, crossref asks Crossref nothing
 echo   --jobs N           worker processes, default %JOBS%
 echo   --out DIR          export to DIR instead of STUDYAPP_ROOT\notes
 echo   --no-articles      export books and concepts only
