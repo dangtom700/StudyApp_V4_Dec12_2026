@@ -63,22 +63,39 @@ def _norm(title: str) -> str:
     return " ".join(_WORD_RE.findall(title.lower()))
 
 
-def _title_keys(title: str) -> set[str]:
-    """The ways a library title may name a work: as it is, the title inside a
-    library-genesis download name, and either without a subtitle."""
+def _title_keys(title: str) -> tuple[set[str], set[str]]:
+    """(full, short): the ways a title may name a work. Full: as it is, and the
+    title inside a library-genesis download name. Short: those without a subtitle."""
     title = _SERIES_RE.sub("", display_title(title))
     m = _LIBGEN_RE.search(title)
     forms = {title} | ({m["title"]} if m else set())
-    forms |= {f.split(":")[0] for f in forms}
-    return {k for k in (_norm(f) for f in forms) if len(k.split()) >= 2}
+    keep = lambda keys: {k for k in keys if len(k.split()) >= 2}      # noqa: E731
+    full = keep(_norm(f) for f in forms)
+    return full, keep(_norm(f.split(":")[0]) for f in forms) - full
 
 
-def _library_titles(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
-    out: dict[tuple[str, str], str] = {}
-    for doc_id, kind, title in conn.execute("SELECT doc_id, kind, title FROM documents ORDER BY doc_id"):
-        for key in _title_keys(title or ""):
-            out.setdefault((kind, key), doc_id)
-    return out
+class _Titles:
+    """Library titles per kind. A match needs the full title on at least one side:
+    two different books may share a main title ('Advancing cybersecurity: a
+    comprehensive review ...' and 'Advancing cybersecurity: AI-driven ...')."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.full: dict[tuple[str, str], str] = {}
+        self.short: dict[tuple[str, str], str] = {}
+        for doc_id, kind, title in conn.execute("SELECT doc_id, kind, title FROM documents ORDER BY doc_id"):
+            full, short = _title_keys(title or "")
+            for k in full:
+                self.full.setdefault((kind, k), doc_id)
+            for k in short:
+                self.short.setdefault((kind, k), doc_id)
+
+    def find(self, kind: str, title: str) -> str | None:
+        full, short = _title_keys(title)
+        for k in full:
+            hit = self.full.get((kind, k)) or self.short.get((kind, k))
+            if hit:
+                return hit
+        return next((self.full[(kind, k)] for k in short if (kind, k) in self.full), None)
 
 
 def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None = None) -> list[Acquisition]:
@@ -104,7 +121,7 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
               for d, cs in ((d, top_concepts.get(d, [])) for d in citing)}
 
     records = crossref.works(conn, list(citers))
-    library = _library_titles(conn)
+    library = _Titles(conn)
     out: list[Acquisition] = []
     for m in wanted:
         a = Acquisition(m.doi, m.citers, sum(weight[d] for d in citers[m.doi]), m.label)
@@ -119,7 +136,7 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
                 w.title, w.container, w.year, w.type, w.authors, w.cited_by)
             kind = "book" if w.type in BOOK_TYPES else "article" if w.type == "journal-article" else None
             if kind and w.title:
-                a.held = next((library[(kind, k)] for k in _title_keys(w.title) if (kind, k) in library), None)
+                a.held = library.find(kind, w.title)
         out.append(a)
     out.sort(key=lambda a: (-a.score, -a.citers, a.doi))
     return out[:top] if top else out

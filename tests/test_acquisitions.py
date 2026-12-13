@@ -153,6 +153,21 @@ def test_maybe_in_library_matches_title_and_kind(library):
     assert by[DEEP].held is None                                         # an article is not the book of that name
 
 
+def test_maybe_in_library_drops_a_subtitle_on_one_side_only(library):
+    """Two different books sharing a main title must not match on it (seen on the real
+    library: 'Advancing cybersecurity: a comprehensive review ...' vs 'Advancing
+    cybersecurity: AI-driven computer vision ...')."""
+    ITEMS["10.1007/978-3-662-fc"]["title"] = ["Fuel Cell Fundamentals: Catalysis"]
+    try:
+        crossref.lookup(library, [FCBOOK], _client(FakeCrossref()))
+        library.execute("UPDATE documents SET title = 'Fuel Cell Fundamentals: Membranes' WHERE doc_id = ?", ("b0" * 32,))
+        assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held is None
+        library.execute("UPDATE documents SET title = 'Fuel Cell Fundamentals' WHERE doc_id = ?", ("b0" * 32,))
+        assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held == "b0" * 32   # held without it
+    finally:
+        ITEMS["10.1007/978-3-662-fc"]["title"] = ["Fuel Cell Fundamentals"]
+
+
 # --- commands and the vault ----------------------------------------------------------
 
 def test_cli_acquisitions_prints_and_writes_csv(library, source_paths, monkeypatch, capsys, tmp_path):
@@ -181,5 +196,6 @@ def test_report_note_lists_acquisitions_with_links_to_doi(library, tmp_path):
     export_reports(library, tmp_path / "notes", min_citers=3)
     text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
     assert "https://doi.org/10.1038/nature14539" in text and "Deep learning" in text
+    assert " · LeCun, Bengio et al. · " in text                         # family names: no "LeCun, Yann, Bengio"
     assert "[Pem fuel cell](../concepts/" in text
     assert "acquisitions.md" in (tmp_path / "notes" / "reports" / "INDEX.md").read_text(encoding="utf-8")

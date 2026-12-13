@@ -97,8 +97,8 @@ def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, 
         url = f"https://doi.org/{a.doi}"
         head = f"[{_escape(a.title)}]({url})" if a.title else f"[{a.doi}]({url}) \"{_escape(a.label[:200])}\""
         meta = [x for x in (a.container, str(a.year) if a.year else None, a.type) if x]
-        if a.authors:
-            meta.append(", ".join(a.authors[:2]) + (" et al." if len(a.authors) > 2 else ""))
+        if a.authors:                        # family names: "LeCun, Bengio et al.", not "LeCun, Yann, Bengio, ..."
+            meta.append(", ".join(n.split(",")[0] for n in a.authors[:2]) + (" et al." if len(a.authors) > 2 else ""))
         meta.append(f"cited by {a.citers} of yours (score {a.score:.1f})")
         if a.cited_by:
             meta.append(f"{a.cited_by:,} world-wide")
