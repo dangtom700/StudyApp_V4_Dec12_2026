@@ -6,7 +6,7 @@ import pytest
 
 from studyapp import cli
 from studyapp.use.export_reports import export_reports
-from studyapp.use.trends import half_year, sparkline, trends
+from studyapp.use.trends import ConceptTrend, Trends, half_year, sparkline, trends
 
 PERIODS = ["2023H1", "2023H2", "2024H1", "2024H2", "2025H1", "2025H2", "2026H1", "2026H2"]
 STEADY, RISING, FALLING, NEW, SPARSE = 1, 2, 3, 4, 5
@@ -100,6 +100,18 @@ def test_lists_are_ranked_by_change(library):
     assert [t.concept_id for t in r.listed("rising")] == [RISING]
     assert [t.concept_id for t in r.listed("falling")] == [FALLING]
     assert [t.concept_id for t in r.listed("new")] == [NEW]
+
+
+def test_a_bigger_move_on_more_articles_ranks_above_a_steeper_one_on_few():
+    def t(cid, change, recent, base, status):
+        return ConceptTrend(cid, f"c{cid}", [], [], None, recent, base, change, status)
+    r = Trends(["2026H1"], [100], concepts=[
+        t(1, 1.63, 10, 0, "rising"),         # x3.1 on 10 articles (pyrite, 2026-12-13)
+        t(2, 1.32, 21, 4, "rising"),         # x2.5 on 21 (real time control): ranks first
+        t(3, -1.6, 1, 7, "falling"),         # /3 from 7 articles
+        t(4, -1.3, 23, 41, "falling")])      # /2.5 from 41: ranks first
+    assert [c.concept_id for c in r.listed("rising")] == [2, 1]
+    assert [c.concept_id for c in r.listed("falling")] == [4, 3]
 
 
 def test_cli_trends(library, source_paths, monkeypatch, capsys, tmp_path):

@@ -151,8 +151,9 @@ def _trends_note(r: Trends, concept_link) -> str:
         return rows
 
     for status, title, why in [
-            ("rising", "Rising", "Biggest increase first. Each sparkline is scaled to its own peak share."),
-            ("falling", "Falling", "Biggest drop first."),
+            ("rising", "Rising", "Bigger increases on more articles first. Each sparkline is scaled to its own "
+                                  "peak share."),
+            ("falling", "Falling", "Bigger drops from more articles first."),
             ("new", "New", "No dated article before the recent window; most articles first.")]:
         items = r.listed(status)
         lines += [f"## {title} ({len(items):,})", "", why, ""] + (table(items) if items else ["_none_"]) + [""]

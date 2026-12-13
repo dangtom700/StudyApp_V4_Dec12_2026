@@ -45,8 +45,12 @@ The owner also chose to stack the branch on `feature/acquisition-list`, so the t
 
 - **The trends note works with fewer half-years than the window.** Found by the coverage and acquisitions
   tests, whose fixtures have no dated articles.
-- **Ranking is purely by change.** On the real library this puts small concepts first ("10 now / 0 before"
-  above "21 / 4"). Left for the owner to decide.
+- **Ranking: change weighted by volume** (owner, after the first run). By change alone the lists began with
+  concepts on a handful of articles (pyrite, 10 now / 0 before, above real time control, 21 / 4). Rising
+  and falling now rank by `strength` = |log2 change| x log2(1 + the articles on the side that moved: recent
+  when rising, base when falling). Large language model (34 / 9) moved up to 4th, and artificial neural network
+  (23 / 41) to 3rd falling. Dunning's G2 (the usual keyness statistic) was tried and left out: it keeps the 0 to 10
+  concepts on top, since from 0 is strong evidence. Who is rising or falling did not change.
 
 ## First run (2026-12-13)
 

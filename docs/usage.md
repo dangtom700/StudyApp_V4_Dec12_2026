@@ -154,7 +154,8 @@ studyapp trends [--concept C] [--list rising|falling|new|steady|sparse] [--top 2
 - **trends** counts, per half-year from 2023H1, the articles that have a concept as an author keyword
   (dated by accepted date, else received date), as a share of that half-year's articles, and compares the
   last 2 half-years with the 4 before: **rising** (share at least doubled), **falling** (at least halved),
-  **new** (no earlier article, at least 5 now), **sparse** (fewer than 8 articles in all). The current
+  **new** (no earlier article, at least 5 now), **sparse** (fewer than 8 articles in all). Rising and
+  falling list the bigger moves on more articles first (the change × log2(1 + articles)). The current
   half-year is marked `*`. `--concept PEMFC` shows one concept's counts and shares. These are trends in
   what you collect: a batch of downloads on one topic shows up as rising. Your articles are nearly all from
   2025–2026, so there is no decade-long view. Reads only.

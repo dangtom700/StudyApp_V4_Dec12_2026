@@ -16,6 +16,11 @@ against the BASE before them: rising at >= +1 (doubled), falling at <= -1.
 A concept with no dated article before the recent window and >= NEW_MIN in it
 is new; one with fewer than MIN_ARTICLES in the two windows is sparse. A
 half-year that ends after today is partial, and marked so. Reads only.
+
+The rising and falling lists rank by `strength` = change x log2(1 + the
+articles on the side that moved: recent when rising, base when falling), so x2.5
+on 21 articles ranks above x3 on 10 (owner, 2026-12-13): by change alone, the
+top of each list was concepts with a handful of articles.
 """
 from __future__ import annotations
 
@@ -67,6 +72,11 @@ class ConceptTrend:
     change: float = 0.0         # log2(recent share / base share)
     status: str = "sparse"      # rising | falling | new | steady | sparse
 
+    @property
+    def strength(self) -> float:
+        """The change, weighted by the articles on the side that moved (the ranking of rising and falling)."""
+        return abs(self.change) * math.log2(1 + (self.recent if self.change >= 0 else self.base))
+
 
 @dataclass
 class Trends:
@@ -78,9 +88,9 @@ class Trends:
     concepts: list[ConceptTrend] = field(default_factory=list)
 
     def listed(self, status: str) -> list[ConceptTrend]:
-        """rising: biggest change first; falling: most negative first; new: most recent articles first."""
+        """rising and falling: strongest first; new: most recent articles first; others: most articles first."""
         chosen = [t for t in self.concepts if t.status == status]
-        key = {"rising": lambda t: (-t.change, -t.recent), "falling": lambda t: (t.change, -t.base),
+        key = {"rising": lambda t: (-t.strength, t.label), "falling": lambda t: (-t.strength, t.label),
                "new": lambda t: (-t.recent, t.label)}.get(status, lambda t: (-t.recent - t.base, t.label))
         return sorted(chosen, key=key)
 
