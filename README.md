@@ -181,6 +181,7 @@ frozen output of the previous version's tokenizer, which the new one must match 
 | What to get next | `studyapp crossref` then `studyapp acquisitions --top 30` |
 | Concepts rising and falling | `studyapp trends` · `studyapp trends --concept PEMFC` |
 | What to learn next | `studyapp queue` · tick known concepts in `notes/reports/queue.md` |
+| Anki flashcards | `studyapp flashcards`, then *File → Import* `data/anki.txt` in Anki |
 | Rate or mark a document | `studyapp meta <hash> --status read --rating 5` |
 | Check doubtful tags | `studyapp review` · `studyapp review reject <hash> <concept>` |
 | Rebuild the vault | `studyapp export --related 10` |

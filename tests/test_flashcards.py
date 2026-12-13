@@ -92,3 +92,13 @@ def test_file_format(library, tmp_path):
     flot = next(x for x in rows if x.startswith(f"studyapp-c{FLOT}\t"))
     assert "&lt;b&gt; minerals &amp; ores by bubbles." in flot
     assert flot.endswith("\tstudyapp known")
+
+
+def test_cli_flashcards(library, source_paths, monkeypatch, capsys, tmp_path):
+    from studyapp import cli
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    out = tmp_path / "x" / "anki.txt"                       # the folder doesn't exist yet
+    assert cli.main(["flashcards", "--out", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert out.exists() and "3 definitions" in text and "3 acronyms" in text
+    assert "flashcards" not in cli.LOCKED_COMMANDS
