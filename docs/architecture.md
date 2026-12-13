@@ -66,7 +66,7 @@ studyapp/
                    profiles.py, definitions.py, wikipedia.py, define.py (`profiles` + `define`)
   index/           tagger.py (chunk scoring), rollup.py, review.py, evaluate.py, related.py (stored recommendations)
   use/             query.py, passages.py, search.py, concepts.py, recommend.py, prompts.py,
-                   coverage.py, acquisitions.py, trends.py, queue.py, flashcards.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
+                   coverage.py, acquisitions.py, trends.py, queue.py, flashcards.py, dossier.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
 tests/             one test module per area; golden/ holds the frozen V3 tokenizer output
 scripts/           run_pipeline.bat (the whole pipeline, stage by stage)
 ```
@@ -204,6 +204,7 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
   - Article: a review (title) first, then an author keyword, then the most tagged chunks. Definition: the primary's first sentence.
   - The broader links are not used: they are head-word based ("machine learning → learning"), so a broad tick doesn't clear narrower concepts.
 - **Flashcards** (`use/flashcards.py`, `studyapp flashcards`; `data/anki.txt`): one Anki card per active article concept with a manual definition or a mined one scoring ≥ `WEAK_MINED`, minus the queue's `skip` ticks (the note's unstored ones too, as `queue` does); plus one card per acronym of those concepts. Back: the definition, where it was mined, and `queue.best_book`. Anki's text import format (`#guid column:1`, `#tags column:4`, `#if matches:update current`, deck *StudyApp*, note type Basic); guids `studyapp-c<id>` / `studyapp-a<id>-<ACRONYM>` from the stable concept ids, so a re-import updates the cards and keeps their reviews. Fields are HTML-escaped on one line.
+- **Dossier** (`use/dossier.py`, `studyapp dossier <concept>`; `notes/dossiers/<Concept>.md`): the articles with the concept as an author keyword (owner rejects out; one per DOI), each quoted from its abstract: the first sentence with a contribution cue (`CONTRIB_RE`, else the first) and the first after it with a findings cue (`FINDING_RE`), cited by title, journal, year and DOI (no authors are stored). Settings: the articles' other active keywords shared by ≥ 3 of them, never the concept's broader or narrower ones; at most 8 by count, each article under its lowest-support one; the rest under *Other settings*; 15 newest each (accepted, else received, else year). Then the DOIs these articles cite most (labelled by the library title, the `crossref_works` title, or the reference text) and `queue.best_book`. Reads only; the note is written with `export_reports._put`, so the owner's text below `MARKER` is kept. Local data only (owner, 2026-12-13).
 - **Obsidian export:** `notes/books/<title>.md` and `notes/concepts/<pref_label>.md`.
   - Notes get YAML frontmatter (doc_id, kind, doi/isbn, tags) and `[[concept]]` links, so the concept notes become the glossary.
   - This matches the habit in `articles/note/`.

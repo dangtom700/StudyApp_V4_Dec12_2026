@@ -185,6 +185,24 @@ studyapp flashcards [--out FILE] [--vault DIR]  Anki cards for the concepts your
   ticks, and `acronym`. In Anki, *File → Import* the file (deck *StudyApp*). Each card is keyed to its concept
   id, so importing a fresh file updates the cards and keeps your review history. Reads only, ~15 s.
 
+### What has been done on a topic
+
+```
+studyapp dossier <concept> [--per 15] [--settings 8] [--vault DIR]   a note of quotes and citations (notes/dossiers)
+```
+
+- **dossier** writes `notes/dossiers/<Concept>.md`, for writing a synthesis or review: what your articles'
+  authors say they did with the concept, newest first. Each article is quoted from its abstract (the sentence
+  where the authors state their contribution, then the first finding after it) with its citation: title,
+  journal, year, DOI (author names aren't stored), and a link to its note. Articles are grouped by setting,
+  their most specific other keyword shared by at least 3 of them (*Building*, *Electric vehicle*), up to 8
+  settings and 15 articles each; the rest go under *Other settings*, which for a wide concept is most of them
+  (`--settings 20` shows more). Then the works these articles cite most, those not in your library marked
+  (worth gathering; titles from `studyapp crossref` when it has run), and a book to read for background. Your
+  local articles only; a paper held twice counts once; tags you rejected leave it. Write your synthesis below
+  the marker line: a rerun keeps it. Reads the DB only, ~10 s.
+  `studyapp dossier MPC` · `studyapp dossier "PEM fuel cell" --settings 15`
+
 ### What to get next
 
 ```

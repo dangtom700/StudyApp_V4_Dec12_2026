@@ -974,6 +974,30 @@ def cmd_queue(args) -> int:
     return 0
 
 
+def cmd_dossier(args) -> int:
+    from studyapp.use.dossier import dossier, write_dossier
+    from studyapp.vocab.build import find_concept
+
+    paths = load_paths()
+    vault = args.vault or paths.root / "notes"
+    conn = db.connect_readonly(paths.db)
+    try:
+        cid = find_concept(conn, args.concept)
+        if cid is None:
+            print(f"no concept has the label {args.concept!r} (try `studyapp search` or `studyapp concept`)")
+            return 1
+        d = dossier(conn, cid, per=args.per, settings=args.settings)
+        path, written = write_dossier(conn, d, vault)
+    finally:
+        conn.close()
+    settings = sum(1 for s in d.settings if s.count and s.concept_id is not None)
+    missing = sum(1 for c in d.cited if c.doc_id is None)
+    print(f"{d.label}: {d.articles:,} articles in {settings} settings; {len(d.cited)} most-cited works "
+          f"({missing} not in the library)")
+    print(f"{'written' if written else 'unchanged'}: {path}")
+    return 0
+
+
 def cmd_flashcards(args) -> int:
     from studyapp.use.export_reports import concept_note_names
     from studyapp.use.flashcards import cards, write_anki
@@ -1361,6 +1385,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, help="the file to write (default: data/anki.txt, next to the database)")
     p.add_argument("--vault", type=Path, help="vault with reports/queue.md, whose ticks apply (default: <STUDYAPP_ROOT>/notes)")
     p.set_defaults(func=cmd_flashcards)
+
+    p = sub.add_parser("dossier", help="a note of what has been done on a concept: quotes from your articles' "
+                                       "abstracts with citations, by setting (notes/dossiers)")
+    p.add_argument("concept", help="concept label or acronym")
+    p.add_argument("--per", type=int, default=15, help="newest articles quoted per setting (default: 15)")
+    p.add_argument("--settings", type=int, default=8, help="settings shown; the rest go under Other settings (default: 8)")
+    p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
+    p.set_defaults(func=cmd_dossier)
 
     p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, "
                                        "trends, reading queue); store the queue's ticks")
