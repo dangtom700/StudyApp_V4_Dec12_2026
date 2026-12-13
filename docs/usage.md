@@ -69,6 +69,7 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 | `define` | mined definitions and Wikipedia leads (~16–25 min when the profiles changed) | yes |
 | `export` | the Obsidian vault | yes |
 | `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
+| `reports` | report notes in the vault: concept coverage (seconds) | yes |
 | `evalbooks` | fuel-cell book check (seconds) | no |
 | `eval` | article hold-out P@5 / R@10 (minutes) | no |
 | `review` | print the queue of doubtful tags | yes |
@@ -126,6 +127,22 @@ studyapp enrich [--force]                       🔒 article journal, year, date
 studyapp cite <doc>                             what a document cites and what cites it, within the library
 studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents cite most that you don't have
 ```
+
+### Where the library is thin
+
+```
+studyapp coverage [--top 30] [--flag F] [--csv FILE]   concepts with high demand and few substantive sources
+studyapp reports [--vault DIR]                  🔒 the same as notes/reports/coverage.md, linked to the concept notes
+```
+
+- **coverage** ranks every active concept by *demand* (articles whose authors chose it as a keyword)
+  against *supply*: substantive books, plus half for each substantive article in which the tagger found
+  it. A document is substantive when the concept is its author keyword, the tagger found it in at least 3
+  of its chunks, you accepted the tag, or it is substantive for a narrower concept. Your rejected tags
+  don't count. Flags: `wiki-only` (only Wikipedia defines it well), `no-definition`, `no-book` (no
+  substantive book), `few-sources` (at most 2 substantive documents). `--flag no-book` lists only those;
+  `--csv` writes every concept with all its counts. It only reads, so it works during a pipeline run.
+  Generic keywords that rank high (*renewable*, *experimental*) are candidates for a vocabulary fix.
 
 ### Concepts
 

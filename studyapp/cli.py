@@ -788,6 +788,56 @@ def cmd_missing(args) -> int:
     return 0
 
 
+def cmd_coverage(args) -> int:
+    import csv
+
+    from studyapp.use.coverage import coverage
+
+    conn = db.connect_readonly(load_paths().db)
+    try:
+        items = coverage(conn)
+    finally:
+        conn.close()
+    if args.csv:
+        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["concept_id", "label", "source", "demand", "books", "sub_books", "articles", "sub_articles",
+                        "found_articles", "chunks", "definition", "mined_score", "gap", "flags"])
+            w.writerows([c.concept_id, c.label, c.source, c.demand, c.books, c.sub_books, c.articles, c.sub_articles,
+                         c.found_articles, c.chunks, c.definition or "",
+                         "" if c.mined_score is None else f"{c.mined_score:.3f}", f"{c.gap:.3f}", " ".join(c.flags)]
+                        for c in items)
+        print(f"{len(items):,} active concepts, thinnest first -> {args.csv}")
+        return 0
+    shown = [c for c in items if args.flag in c.flags] if args.flag else [c for c in items if c.demand > 0]
+    counts = {f: sum(1 for c in items if f in c.flags) for f in ("no-book", "wiki-only", "no-definition", "few-sources")}
+    print(f"{len(items):,} active concepts: " + ", ".join(f"{n:,} {f}" for f, n in counts.items()))
+    what = f"flagged {args.flag}" if args.flag else "with demand"
+    print(f"\nThinnest {min(args.top, len(shown))} of {len(shown):,} {what} "
+          "(demand = articles with it as a keyword; books and articles: substantive/tagged)\n")
+    print(f"{'gap':>5} {'demand':>6} {'books':>9} {'articles':>9}  {'definition':10} concept  [flags]")
+    for c in shown[:args.top]:
+        print(f"{c.gap:5.2f} {c.demand:6} {f'{c.sub_books}/{c.books}':>9} {f'{c.sub_articles}/{c.articles}':>9}  "
+              f"{c.definition or '-':10} {c.label}  [{', '.join(c.flags)}]")
+    return 0
+
+
+def cmd_reports(args) -> int:
+    from studyapp.use.export_reports import export_reports
+
+    paths = load_paths()
+    vault = args.vault or paths.root / "notes"
+    conn = db.connect_readonly(paths.db)
+    try:
+        result = export_reports(conn, vault)
+    finally:
+        conn.close()
+    print(f"reports in {vault / 'reports'}: {result.written} written, {result.unchanged} unchanged")
+    for path in result.skipped:
+        print(f"  [kept your file] {path}: it has no studyapp marker, so the report wasn't written there")
+    return 0
+
+
 def _incoming_folder(paths, corpus: str):
     """Where new downloads are dropped: articles/ or books/ (never the archive)."""
     return paths.articles_dir if corpus == "articles" else paths.books_dir
@@ -978,7 +1028,7 @@ def cmd_stats(args) -> int:
 # stay usable while one runs; SQLite's busy timeout covers those.
 LOCKED_COMMANDS = frozenset({
     "add", "dedupe", "compress", "hash", "ingest", "enrich", "vectors", "titles", "sweep",
-    "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "prompts", "import-legacy",
+    "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "prompts", "reports", "import-legacy",
 })
 
 
@@ -1097,6 +1147,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--top", type=int, default=50, help="list the top N (default: 50)")
     p.add_argument("--csv", type=Path, help="write every match to this CSV file instead")
     p.set_defaults(func=cmd_missing)
+
+    p = sub.add_parser("coverage", help="where the library is thin: concepts with high demand and few substantive sources")
+    p.add_argument("--top", type=int, default=30, help="list the N thinnest (default: 30)")
+    p.add_argument("--flag", choices=["wiki-only", "no-definition", "no-book", "few-sources"],
+                   help="only concepts with this flag")
+    p.add_argument("--csv", type=Path, help="write every active concept to this CSV file instead")
+    p.set_defaults(func=cmd_coverage)
+
+    p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: concept coverage)")
+    p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
+    p.set_defaults(func=cmd_reports)
 
     p = sub.add_parser("fts", help="index chunk text for full-text search (M4; incremental)")
     p.add_argument("--force", action="store_true", help="rebuild the whole index")

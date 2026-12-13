@@ -66,7 +66,7 @@ studyapp/
                    profiles.py, definitions.py, wikipedia.py, define.py (`profiles` + `define`)
   index/           tagger.py (chunk scoring), rollup.py, review.py, evaluate.py, related.py (stored recommendations)
   use/             query.py, passages.py, search.py, concepts.py, recommend.py, prompts.py,
-                   export_obsidian.py, export_prompts.py, display.py
+                   coverage.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
 tests/             one test module per area; golden/ holds the frozen V3 tokenizer output
 scripts/           run_pipeline.bat (the whole pipeline, stage by stage)
 ```
@@ -185,6 +185,10 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
      - concepts: the prompt's concepts, found the way the tagger finds them in a chunk;
      - title: cosine with the document's title.
   3. **Judge:** each entry is a checkbox (`[x]` relevant, `[-]` not relevant). Ticks are read back into `prompt_judgments` before each run, and `[-]` entries leave the list. The V2/V3 picks a list lacks are shown too, so both engines are judged on the same pool. `--eval` reports judged precision and recall for V4 against V2/V3.
+- **Concept coverage** (`use/coverage.py`, `studyapp coverage`; vault note by `use/export_reports.py`, `studyapp reports` → `notes/reports/coverage.md`): where the library is thin. Read-only, ~10 s.
+  - *Demand* = `concepts.support` (articles with it as an author keyword). *Supply* = substantive books + ½ × substantive articles the tagger found it in. Its own keyword articles are left out of the supply, because they are where the demand comes from. Ranked by `log1p(demand) − log1p(supply)`.
+  - *Substantive*: an author keyword, ≥ 3 tagged chunks, an owner-accepted tag, or substantive for a narrower concept (transitively). A broad concept gets most of its documents by inheritance (`n_chunks` 0); without that last rule, *observer* looked uncovered despite its books on state observers. Owner rejections remove the document.
+  - Flags: `wiki-only` (no manual or mined definition scoring ≥ `WEAK_MINED`, but a Wikipedia lead), `no-definition`, `no-book`, `few-sources` (≤ 2 substantive documents).
 - **Obsidian export:** `notes/books/<title>.md` and `notes/concepts/<pref_label>.md`.
   - Notes get YAML frontmatter (doc_id, kind, doi/isbn, tags) and `[[concept]]` links, so the concept notes become the glossary.
   - This matches the habit in `articles/note/`.
