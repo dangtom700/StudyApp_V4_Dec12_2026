@@ -1,0 +1,185 @@
+"""Acquisition list: missing papers ranked by citers from core topics, titled by Crossref
+(corpus/crossref.py, use/acquisitions.py, `studyapp crossref` / `acquisitions` / `reports`)."""
+import csv
+import io
+import json
+import urllib.error
+import urllib.parse
+
+import pytest
+
+from studyapp import cli
+from studyapp.corpus import crossref
+from studyapp.use.acquisitions import acquisitions
+from studyapp.use.export_reports import export_reports
+
+ITEMS = {
+    "10.1038/nature14539": {"DOI": "10.1038/nature14539", "title": ["Deep learning"], "container-title": ["Nature"],
+                            "issued": {"date-parts": [[2015, 5, 27]]}, "type": "journal-article",
+                            "author": [{"given": "Yann", "family": "LeCun"}, {"given": "Yoshua", "family": "Bengio"},
+                                       {"name": "The Deep Learning Consortium"}],
+                            "is-referenced-by-count": 80404},
+    "10.1007/978-3-662-fc": {"DOI": "10.1007/978-3-662-FC", "title": ["Fuel Cell Fundamentals"], "type": "book",
+                             "issued": {"date-parts": [[2016]]}, "author": [{"given": "Ryan", "family": "O'Hayre"}]},
+}
+
+
+class FakeCrossref:
+    """Serves ITEMS for the DOIs in a filter=doi:a,doi:b request; others are absent, as on Crossref."""
+
+    def __init__(self, fail: int | None = None):
+        self.calls, self.asked, self.fail = 0, [], fail
+
+    def __call__(self, req, timeout=None):
+        self.calls += 1
+        assert "StudyAppV4" in req.get_header("User-agent") and "@" not in req.get_header("User-agent")
+        if self.fail:
+            raise urllib.error.HTTPError(req.full_url, self.fail, "nope", {}, None)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)
+        dois = [f.removeprefix("doi:") for f in query["filter"][0].split(",")]
+        self.asked.append(dois)
+        items = [ITEMS[d.lower()] for d in dois if d.lower() in ITEMS]
+        resp = io.BytesIO(json.dumps({"status": "ok", "message": {"items": items}}).encode())
+        resp.__enter__ = lambda *a: resp
+        return resp
+
+
+def _client(opener):
+    return crossref.client(min_interval=0.0, opener=opener)
+
+
+# --- Crossref cache ------------------------------------------------------------
+
+def test_lookup_batches_parses_and_caches(v4):
+    opener = FakeCrossref()
+    dois = ["10.1038/nature14539", "10.1007/978-3-662-fc"] + [f"10.1/x{i}" for i in range(23)]
+    r = crossref.lookup(v4, dois, _client(opener))
+    assert opener.calls == 2 and [len(b) for b in opener.asked] == [20, 5]
+    assert (r.found, r.not_found, r.failed) == (2, 23, 0)
+    w = crossref.works(v4, ["10.1038/nature14539", "10.1007/978-3-662-fc", "10.1/x3", "10.1/never-asked"])
+    deep = w["10.1038/nature14539"]
+    assert (deep.title, deep.container, deep.year, deep.type, deep.cited_by) == (
+        "Deep learning", "Nature", 2015, "journal-article", 80404)
+    assert deep.authors == ["LeCun, Yann", "Bengio, Yoshua", "The Deep Learning Consortium"]
+    assert w["10.1007/978-3-662-fc"].found and w["10.1007/978-3-662-fc"].container is None   # matched case-insensitively
+    assert not w["10.1/x3"].found                                       # asked, not on Crossref: cached as such
+    assert "10.1/never-asked" not in w
+
+    again = crossref.lookup(v4, dois, _client(opener))
+    assert opener.calls == 2 and again.asked == 0                       # all from the cache
+    crossref.lookup(v4, dois[:1], _client(opener), force=True)
+    assert opener.calls == 3
+
+
+def test_a_failed_request_is_not_cached(v4, monkeypatch):
+    monkeypatch.setattr(crossref.wikipedia.time, "sleep", lambda s: None)
+    r = crossref.lookup(v4, ["10.1038/nature14539"], _client(FakeCrossref(fail=503)))
+    assert r.failed == 1 and crossref.works(v4, ["10.1038/nature14539"]) == {}
+    r = crossref.lookup(v4, ["10.1038/nature14539"], _client(FakeCrossref()))     # tried again next time
+    assert r.found == 1
+
+
+def test_a_doi_with_a_comma_is_not_put_in_a_filter(v4):
+    opener = FakeCrossref()
+    r = crossref.lookup(v4, ["10.1/a,b", "10.1038/nature14539"], _client(opener))
+    assert opener.asked == [["10.1038/nature14539"]] and r.skipped == 1
+
+
+# --- ranking ---------------------------------------------------------------------
+
+CORE, EDGE = 1, 2                    # a concept many documents cover; one few do
+DEEP, FCBOOK, EDGEPAPER, OWNED, RARE = "10.1038/nature14539", "10.1007/978-3-662-fc", "10.1/edge", "10.1/owned", "10.1/rare"
+
+
+def _doc(conn, doc_id, kind, title, doi=None):
+    conn.execute("INSERT INTO documents(doc_id, kind, title, doi, text_status, text_source, ingested_at) "
+                 "VALUES (?, ?, ?, ?, 'ok', 'pdf', 'now')", (doc_id, kind, title, doi))
+
+
+@pytest.fixture
+def library(v4):
+    core_docs = [f"c{i}" * 32 for i in range(5)]
+    edge_docs = [f"e{i}" * 32 for i in range(3)]
+    for d in core_docs:
+        _doc(v4, d, "article", f"core paper {d[:2]}")
+    for d in edge_docs:
+        _doc(v4, d, "article", f"edge paper {d[:2]}")
+    _doc(v4, "b0" * 32, "book", "O'Hayre, Ryan_Cha, Suk-Won - Fuel Cell Fundamentals (2016, Wiley) - libgen.li")  # no DOI
+    _doc(v4, "d0" * 32, "article", "Owned paper", doi="10.1/OWNED")
+    v4.executemany("INSERT INTO concepts VALUES (?, ?, 'article', ?, 'active')",
+                   [(CORE, "pem fuel cell", 30), (EDGE, "flotation", 3)])
+    v4.executemany("INSERT INTO concept_labels VALUES (?, ?, 'pref', 1)", [(CORE, "pem fuel cell"), (EDGE, "flotation")])
+    v4.executemany("INSERT INTO doc_concepts(doc_id, concept_id, score, n_chunks, origin) VALUES (?, ?, 0.5, 5, 'inferred')",
+                   [(d, CORE) for d in core_docs] + [(d, EDGE) for d in edge_docs] + [("b0" * 32, CORE)])
+    cites = ([(d, DEEP) for d in core_docs[:3]]                         # 3 core citers
+             + [(d, EDGEPAPER) for d in edge_docs]                      # 3 edge citers
+             + [(d, FCBOOK) for d in core_docs[:3]]
+             + [(d, OWNED) for d in core_docs] + [(core_docs[0], RARE)])
+    v4.executemany("INSERT INTO citations VALUES (?, ?, ?)",
+                   [(s, doi, f"[1] A. Author, Some reference for {doi}, 2019.") for s, doi in cites])
+    v4.commit()
+    return v4
+
+
+def test_core_citers_outrank_the_same_number_from_the_edge(library):
+    ranked = acquisitions(library, min_citers=3)
+    dois = [a.doi for a in ranked]
+    assert set(dois) == {DEEP, FCBOOK, EDGEPAPER}                        # owned and rarely cited ones left out
+    assert dois.index(DEEP) < dois.index(EDGEPAPER)
+    by = {a.doi: a for a in ranked}
+    assert by[DEEP].citers == by[EDGEPAPER].citers == 3
+    assert by[DEEP].concepts == ["pem fuel cell"] and by[EDGEPAPER].concepts == ["flotation"]
+
+
+def test_thin_marker_comes_from_the_coverage_flags(library):
+    by = {a.doi: a for a in acquisitions(library, min_citers=3)}
+    assert by[EDGEPAPER].thin == ["flotation"]                           # no substantive book covers it
+    assert by[DEEP].thin == []                                           # the fuel cell book does
+
+
+def test_crossref_metadata_when_cached_else_the_reference_text(library):
+    crossref.lookup(library, [DEEP, FCBOOK, EDGEPAPER], _client(FakeCrossref()))
+    by = {a.doi: a for a in acquisitions(library, min_citers=3)}
+    assert (by[DEEP].title, by[DEEP].container, by[DEEP].year) == ("Deep learning", "Nature", 2015)
+    assert by[EDGEPAPER].title is None and "Some reference for 10.1/edge" in by[EDGEPAPER].label
+
+
+def test_maybe_in_library_matches_title_and_kind(library):
+    crossref.lookup(library, [DEEP, FCBOOK], _client(FakeCrossref()))
+    library.execute("INSERT INTO documents(doc_id, kind, title, text_status, text_source, ingested_at) "
+                    "VALUES (?, 'book', 'Deep Learning', 'ok', 'pdf', 'now')", ("dd" * 32,))
+    by = {a.doi: a for a in acquisitions(library, min_citers=3)}
+    assert by[FCBOOK].held == "b0" * 32                                  # the same book, held without a DOI
+    assert by[DEEP].held is None                                         # an article is not the book of that name
+
+
+# --- commands and the vault ----------------------------------------------------------
+
+def test_cli_acquisitions_prints_and_writes_csv(library, source_paths, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    assert cli.main(["acquisitions", "--min", "3", "--top", "2"]) == 0
+    out = capsys.readouterr().out
+    assert DEEP in out and FCBOOK in out and EDGEPAPER not in out       # the two core papers first
+    target = tmp_path / "acq.csv"
+    assert cli.main(["acquisitions", "--min", "3", "--csv", str(target)]) == 0
+    with open(target, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["doi"] for r in rows] == [FCBOOK, DEEP, EDGEPAPER]       # a tie goes by DOI
+    assert rows[0]["concepts"] == "pem fuel cell" and rows[2]["thin"] == "flotation"
+
+
+def test_cli_crossref_offline_asks_nothing(library, source_paths, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    monkeypatch.setattr(crossref, "client", lambda **kw: pytest.fail("no client when offline"))
+    assert cli.main(["crossref", "--min", "3", "--offline"]) == 0
+    assert "offline" in capsys.readouterr().out
+    assert "crossref" in cli.LOCKED_COMMANDS and "acquisitions" not in cli.LOCKED_COMMANDS
+
+
+def test_report_note_lists_acquisitions_with_links_to_doi(library, tmp_path):
+    crossref.lookup(library, [DEEP], _client(FakeCrossref()))
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "https://doi.org/10.1038/nature14539" in text and "Deep learning" in text
+    assert "[Pem fuel cell](../concepts/" in text
+    assert "acquisitions.md" in (tmp_path / "notes" / "reports" / "INDEX.md").read_text(encoding="utf-8")

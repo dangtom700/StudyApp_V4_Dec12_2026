@@ -73,9 +73,11 @@ def first_paragraph(extract: str | None) -> str:
 # --- client ------------------------------------------------------------------
 
 class Client:
-    """Throttled MediaWiki API client."""
+    """Throttled JSON API client: MediaWiki by default; Crossref too (corpus/crossref.py)."""
 
-    def __init__(self, user_agent: str = USER_AGENT, min_interval: float = MIN_INTERVAL, opener=None):
+    def __init__(self, user_agent: str = USER_AGENT, min_interval: float = MIN_INTERVAL, opener=None,
+                 api_url: str = API_URL):
+        self.api_url = api_url
         self.user_agent = user_agent
         self.min_interval = min_interval
         self.opener = opener or urllib.request.urlopen
@@ -92,7 +94,7 @@ class Client:
 
     def get(self, params: dict) -> dict | None:
         """The decoded JSON response, or None if it never got through."""
-        url = API_URL + "?" + urllib.parse.urlencode(params)
+        url = self.api_url + "?" + urllib.parse.urlencode(params)
         backoff = INITIAL_BACKOFF
         for attempt in range(MAX_ATTEMPTS):
             self._throttle()

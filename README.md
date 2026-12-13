@@ -178,6 +178,7 @@ frozen output of the previous version's tokenizer, which the new one must match 
 | What a paper cites, and what cites it | `studyapp cite <hash or DOI>` |
 | Papers you cite most but don't have | `studyapp missing --min 5` |
 | Where the library is thin | `studyapp coverage --flag no-book` |
+| What to get next | `studyapp crossref` then `studyapp acquisitions --top 30` |
 | Rate or mark a document | `studyapp meta <hash> --status read --rating 5` |
 | Check doubtful tags | `studyapp review` · `studyapp review reject <hash> <concept>` |
 | Rebuild the vault | `studyapp export --related 10` |

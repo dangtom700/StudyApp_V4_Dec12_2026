@@ -822,6 +822,74 @@ def cmd_coverage(args) -> int:
     return 0
 
 
+def cmd_crossref(args) -> int:
+    from studyapp.corpus import crossref
+    from studyapp.corpus.citations import missing
+
+    if args.offline:
+        print("offline: Crossref not asked (`studyapp acquisitions` uses what is cached)")
+        return 0
+    conn = db.connect(load_paths().db)
+    try:
+        dois = [m.doi for m in missing(conn, args.min, None)]
+        r = crossref.lookup(conn, dois, crossref.client(), force=args.force,
+                            progress=lambda done, total: print(f"\r  {done:,}/{total:,} DOIs", end="", flush=True))
+    finally:
+        conn.close()
+    if r.asked:
+        print()
+    print(f"{len(dois):,} papers cited by >= {args.min} of your documents and not in the library: "
+          f"{r.asked:,} asked ({r.requests} requests): {r.found:,} found, {r.not_found:,} unknown to Crossref"
+          + (f", {r.failed:,} in requests that failed (tried again next run)" if r.failed else "")
+          + (f", {r.skipped} skipped (a comma in the DOI)" if r.skipped else "")
+          + f"; {len(dois) - r.asked - r.skipped:,} already cached")
+    return 0
+
+
+def cmd_acquisitions(args) -> int:
+    import csv
+
+    from studyapp.use.acquisitions import acquisitions
+
+    conn = db.connect_readonly(load_paths().db)
+    try:
+        items = acquisitions(conn, args.min, None if args.csv else args.top)
+    finally:
+        conn.close()
+    if args.csv:
+        with open(args.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["rank", "score", "citers", "doi", "url", "title", "container", "year", "type", "authors",
+                        "cited_by_worldwide", "concepts", "thin", "maybe_held_doc", "reference"])
+            w.writerows([n, f"{a.score:.2f}", a.citers, a.doi, f"https://doi.org/{a.doi}", a.title or "",
+                         a.container or "", a.year or "", a.type or "", "; ".join(a.authors), a.cited_by or "",
+                         "; ".join(a.concepts), "; ".join(a.thin), a.held or "", a.label]
+                        for n, a in enumerate(items, 1))
+        print(f"{len(items):,} papers cited by >= {args.min} of your documents, best first -> {args.csv}")
+        return 0
+    print(f"Papers cited by >= {args.min} of your documents that the library lacks, core topics first "
+          f"(top {len(items)}):\n")
+    for n, a in enumerate(items, 1):
+        print(f"{n:>4}. {a.score:5.1f}  {a.citers:>3} citers  https://doi.org/{a.doi}")
+        if a.title:
+            meta = " · ".join(x for x in (a.container, str(a.year) if a.year else None, a.type) if x)
+            print(f"        {a.title[:150]}" + (f"  ({meta})" if meta else ""))
+        elif a.label:
+            print(f"        {a.label[:150]}")
+        notes = []
+        if a.concepts:
+            notes.append("from " + ", ".join(a.concepts))
+        if a.thin:
+            notes.append("thin: " + ", ".join(a.thin))
+        if a.held:
+            notes.append(f"maybe in the library: {a.held[:12]}")
+        if notes:
+            print("        " + " · ".join(notes))
+    if not any(a.title for a in items):
+        print("\n(no Crossref titles yet: `studyapp crossref` looks them up)")
+    return 0
+
+
 def cmd_reports(args) -> int:
     from studyapp.use.export_reports import export_reports
 
@@ -829,7 +897,7 @@ def cmd_reports(args) -> int:
     vault = args.vault or paths.root / "notes"
     conn = db.connect_readonly(paths.db)
     try:
-        result = export_reports(conn, vault)
+        result = export_reports(conn, vault, min_citers=args.min)
     finally:
         conn.close()
     print(f"reports in {vault / 'reports'}: {result.written} written, {result.unchanged} unchanged")
@@ -1028,7 +1096,8 @@ def cmd_stats(args) -> int:
 # stay usable while one runs; SQLite's busy timeout covers those.
 LOCKED_COMMANDS = frozenset({
     "add", "dedupe", "compress", "hash", "ingest", "enrich", "vectors", "titles", "sweep",
-    "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "prompts", "reports", "import-legacy",
+    "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "prompts", "reports", "crossref",
+    "import-legacy",
 })
 
 
@@ -1155,8 +1224,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--csv", type=Path, help="write every active concept to this CSV file instead")
     p.set_defaults(func=cmd_coverage)
 
-    p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: concept coverage)")
+    p = sub.add_parser("crossref", help="look up the papers you cite but lack on Crossref: title, venue, authors (cached)")
+    p.add_argument("--min", type=int, default=5, help="papers cited by at least N documents (default: 5)")
+    p.add_argument("--force", action="store_true", help="ask again for DOIs already cached")
+    p.add_argument("--offline", action="store_true", help="ask nothing (for the pipeline's --offline)")
+    p.set_defaults(func=cmd_crossref)
+
+    p = sub.add_parser("acquisitions", help="papers to get next: cited most by your documents, core topics first")
+    p.add_argument("--min", type=int, default=5, help="cited by at least N documents (default: 5)")
+    p.add_argument("--top", type=int, default=30, help="list the top N (default: 30)")
+    p.add_argument("--csv", type=Path, help="write every paper to this CSV file instead")
+    p.set_defaults(func=cmd_acquisitions)
+
+    p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions)")
     p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
+    p.add_argument("--min", type=int, default=5, help="acquisitions: papers cited by at least N documents (default: 5)")
     p.set_defaults(func=cmd_reports)
 
     p = sub.add_parser("fts", help="index chunk text for full-text search (M4; incremental)")

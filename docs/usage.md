@@ -69,7 +69,8 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 | `define` | mined definitions and Wikipedia leads (~16–25 min when the profiles changed) | yes |
 | `export` | the Obsidian vault | yes |
 | `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
-| `reports` | report notes in the vault: concept coverage (seconds) | yes |
+| `crossref` | look up the papers you cite but lack on Crossref (cached; skipped with `--offline`) | yes |
+| `reports` | report notes in the vault: coverage and acquisitions (under a minute) | yes |
 | `evalbooks` | fuel-cell book check (seconds) | no |
 | `eval` | article hold-out P@5 / R@10 (minutes) | no |
 | `review` | print the queue of doubtful tags | yes |
@@ -132,7 +133,7 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents c
 
 ```
 studyapp coverage [--top 30] [--flag F] [--csv FILE]   concepts with high demand and few substantive sources
-studyapp reports [--vault DIR]                  🔒 the same as notes/reports/coverage.md, linked to the concept notes
+studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage.md and acquisitions.md, linked to the concept notes
 ```
 
 - **coverage** ranks every active concept by *demand* (articles whose authors chose it as a keyword)
@@ -143,6 +144,22 @@ studyapp reports [--vault DIR]                  🔒 the same as notes/reports/c
   substantive book), `few-sources` (at most 2 substantive documents). `--flag no-book` lists only those;
   `--csv` writes every concept with all its counts. It only reads, so it works during a pipeline run.
   Generic keywords that rank high (*renewable*, *experimental*) are candidates for a vocabulary fix.
+
+### What to get next
+
+```
+studyapp crossref [--min 5] [--force] [--offline]   🔒 look up the missing papers on Crossref (asked once, cached)
+studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ranked for buying
+```
+
+- **acquisitions** starts from `missing` (cited by at least `--min` of your documents, not in the library) and
+  ranks by the citers, with citers from your core topics (the concepts most of your documents cover) counting
+  more. Each paper shows the concepts its citers share, *thin* for those no substantive book covers, and
+  *maybe in the library* when a book or article of the same title is held without a DOI (books have none).
+  Titles, venues, years and authors come from `crossref`; before it has run, the text of a citing reference
+  is shown. Reads only.
+- **crossref** asks Crossref for 20 DOIs per request, once a second (~3,900 papers: about 3 minutes the first
+  time), and caches every answer, so a later run asks only for new DOIs. It sends no personal details.
 
 ### Concepts
 

@@ -1,0 +1,125 @@
+"""The acquisition list: papers the library cites most but doesn't have, ranked
+by who cites them (`studyapp acquisitions`; vault note: use/export_reports.py).
+
+Starts from `missing` (corpus/citations.py): DOIs cited by at least
+`min_citers` library documents and held by none. Each citing document adds
+CITER_FLOOR + (1 - CITER_FLOOR) x its centrality, so the count of citers
+counts most and citers from the library's core topics add weight (the owner's
+choice, 2026-12-13). A document's centrality is the mean core-ness of its
+TOP_CONCEPTS concepts; a concept's core-ness is log1p(documents that cover it
+substantively) over the largest such value (use/coverage.py), so the concepts
+the library collects most are 1.
+
+Each paper also gets the concepts its citers share (why it matters), a thin
+marker for those of them with no substantive book (coverage's `no-book`: a
+paper there fills a gap), its Crossref record when `studyapp crossref` has
+cached one (else the text of a citing reference), and `held`: a library
+document of the same kind with the same title. Books in the library have no
+DOI, so a cited book can be held without `missing` knowing; matching the kind
+keeps the article "Deep learning" from matching the book of that name.
+Reads only.
+"""
+from __future__ import annotations
+
+import math
+import re
+import sqlite3
+from collections import Counter
+from dataclasses import dataclass, field
+
+from studyapp.corpus import crossref
+from studyapp.corpus.citations import missing
+from studyapp.use.coverage import coverage
+from studyapp.use.display import display_title
+
+CITER_FLOOR = 0.25          # what a citer with no central concept still counts
+TOP_CONCEPTS = 5            # a citing document's concepts that make up its centrality
+SHARED = 3                  # concepts shown per paper (held by >= 2 of its citers)
+BOOK_TYPES = {"book", "monograph", "edited-book", "reference-book", "book-set"}
+_LIBGEN_RE = re.compile(r" - (?P<title>.+?) \(\d{4}\b")      # "Authors - Title (2021, Publisher) - libgen.li"
+_SERIES_RE = re.compile(r"^\[[^\]]*\]\s*")                   # "[Advances in Industrial Control] ..."
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+@dataclass
+class Acquisition:
+    doi: str
+    citers: int
+    score: float
+    label: str                              # a citing reference's text
+    title: str | None = None                # from Crossref, when cached
+    container: str | None = None
+    year: int | None = None
+    type: str | None = None
+    authors: list[str] = field(default_factory=list)
+    cited_by: int | None = None             # Crossref's count, world-wide
+    concepts: list[str] = field(default_factory=list)      # shared by its citers (pref labels)
+    concept_ids: list[int] = field(default_factory=list)
+    thin: list[str] = field(default_factory=list)          # of those, the ones with no substantive book
+    held: str | None = None                 # doc_id of a library document of that title and kind
+
+
+def _norm(title: str) -> str:
+    return " ".join(_WORD_RE.findall(title.lower()))
+
+
+def _title_keys(title: str) -> set[str]:
+    """The ways a library title may name a work: as it is, the title inside a
+    library-genesis download name, and either without a subtitle."""
+    title = _SERIES_RE.sub("", display_title(title))
+    m = _LIBGEN_RE.search(title)
+    forms = {title} | ({m["title"]} if m else set())
+    forms |= {f.split(":")[0] for f in forms}
+    return {k for k in (_norm(f) for f in forms) if len(k.split()) >= 2}
+
+
+def _library_titles(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
+    out: dict[tuple[str, str], str] = {}
+    for doc_id, kind, title in conn.execute("SELECT doc_id, kind, title FROM documents ORDER BY doc_id"):
+        for key in _title_keys(title or ""):
+            out.setdefault((kind, key), doc_id)
+    return out
+
+
+def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None = None) -> list[Acquisition]:
+    wanted = missing(conn, min_citers, None)
+    if not wanted:
+        return []
+    cov = {c.concept_id: c for c in coverage(conn)}
+    peak = math.log1p(max((c.sub_books + c.sub_articles for c in cov.values()), default=0)) or 1.0
+    core = {cid: math.log1p(c.sub_books + c.sub_articles) / peak for cid, c in cov.items()}
+
+    citers: dict[str, list[str]] = {}
+    for m in wanted:
+        citers[m.doi] = [d for (d,) in conn.execute("SELECT src_doc FROM citations WHERE cited_doi = ?", (m.doi,))]
+    citing = {d for ds in citers.values() for d in ds}
+    rejected = {(d, c) for d, c in conn.execute("SELECT doc_id, concept_id FROM tag_review WHERE verdict = 'reject'")}
+    scored: dict[str, list[tuple[float, int]]] = {}
+    for doc_id, cid, score in conn.execute(
+            "SELECT doc_id, concept_id, max(score) FROM doc_concepts GROUP BY doc_id, concept_id"):
+        if doc_id in citing and cid in cov and (doc_id, cid) not in rejected:
+            scored.setdefault(doc_id, []).append((score, cid))
+    top_concepts = {d: [c for _, c in sorted(rows, reverse=True)[:TOP_CONCEPTS]] for d, rows in scored.items()}
+    weight = {d: CITER_FLOOR + (1 - CITER_FLOOR) * (sum(core[c] for c in cs) / len(cs) if cs else 0.0)
+              for d, cs in ((d, top_concepts.get(d, [])) for d in citing)}
+
+    records = crossref.works(conn, list(citers))
+    library = _library_titles(conn)
+    out: list[Acquisition] = []
+    for m in wanted:
+        a = Acquisition(m.doi, m.citers, sum(weight[d] for d in citers[m.doi]), m.label)
+        shared = Counter(c for d in citers[m.doi] for c in top_concepts.get(d, []))
+        a.concept_ids = [c for c, n in sorted(shared.items(), key=lambda x: (-x[1], -core[x[0]], x[0]))
+                         if n >= 2][:SHARED]
+        a.concepts = [cov[c].label for c in a.concept_ids]
+        a.thin = [cov[c].label for c in a.concept_ids if "no-book" in cov[c].flags]
+        w = records.get(m.doi)
+        if w and w.found:
+            a.title, a.container, a.year, a.type, a.authors, a.cited_by = (
+                w.title, w.container, w.year, w.type, w.authors, w.cited_by)
+            kind = "book" if w.type in BOOK_TYPES else "article" if w.type == "journal-article" else None
+            if kind and w.title:
+                a.held = next((library[(kind, k)] for k in _title_keys(w.title) if (kind, k) in library), None)
+        out.append(a)
+    out.sort(key=lambda a: (-a.score, -a.citers, a.doi))
+    return out[:top] if top else out

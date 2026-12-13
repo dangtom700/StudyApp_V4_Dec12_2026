@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -409,9 +409,26 @@ CREATE TABLE prompt_baseline (
 ) WITHOUT ROWID;
 """
 
+# v16: Crossref records of the papers the library cites but doesn't have
+# (`studyapp crossref`, corpus/crossref.py), cached so a DOI is asked once: the
+# acquisition list's titles, venues and authors. found = 0: Crossref has no such DOI.
+SCHEMA_V16 = """
+CREATE TABLE crossref_works (
+    doi        TEXT PRIMARY KEY,       -- lowercase, as in citations.cited_doi
+    found      INTEGER NOT NULL,
+    title      TEXT,
+    container  TEXT,                   -- journal, book series or proceedings
+    year       INTEGER,
+    type       TEXT,                   -- journal-article | book | book-chapter | proceedings-article | ...
+    authors    TEXT,                   -- JSON list of "Family, Given" (or an organisation's name)
+    cited_by   INTEGER,                -- Crossref's is-referenced-by-count, when fetched
+    fetched_at TEXT NOT NULL
+) WITHOUT ROWID;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15]
+                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

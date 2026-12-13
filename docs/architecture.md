@@ -61,12 +61,12 @@ studyapp/
   prep/            dedupe.py, fingerprint.py, compress.py (Ghostscript), hashing.py, common.py
   ingest/          pdf.py (per-page), identity.py (ids, DOIs, kind), names.py (download names),
                    titles.py, article_meta.py (journal, year, abstract, author keywords)
-  corpus/          chunk.py, vectors.py (document TF-IDF, sparse), citations.py, fts.py, stats.py
+  corpus/          chunk.py, vectors.py (document TF-IDF, sparse), citations.py, crossref.py, fts.py, stats.py
   vocab/           build.py (`vocab`), normalize.py, acronyms.py, cluster.py, hierarchy.py,
                    profiles.py, definitions.py, wikipedia.py, define.py (`profiles` + `define`)
   index/           tagger.py (chunk scoring), rollup.py, review.py, evaluate.py, related.py (stored recommendations)
   use/             query.py, passages.py, search.py, concepts.py, recommend.py, prompts.py,
-                   coverage.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
+                   coverage.py, acquisitions.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
 tests/             one test module per area; golden/ holds the frozen V3 tokenizer output
 scripts/           run_pipeline.bat (the whole pipeline, stage by stage)
 ```
@@ -107,6 +107,7 @@ related_docs(num PK AUTOINCREMENT, doc_id UNIQUE)                    -- small ke
 doc_related(seed, other, score, text_cos, concepts, cites, near_copy) -- stored recommendation candidates (v14)
 prompt_judgments(prompt, doc_id, verdict, source, at)                 -- owner's ticks on reading lists (v15), never rebuilt
 prompt_baseline(prompt, engine, rank, doc_id, score)                  -- the V2/V3 results for the same prompts (v15)
+crossref_works(doi, found, title, container, year, type, authors, cited_by, fetched_at)   -- Crossref records of missing cited papers (v16)
 build_state(stage PK, fingerprint)                                    -- V3 incremental-build pattern
 ```
 
@@ -189,6 +190,11 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
   - *Demand* = `concepts.support` (articles with it as an author keyword). *Supply* = substantive books + ½ × substantive articles the tagger found it in. Its own keyword articles are left out of the supply, because they are where the demand comes from. Ranked by `log1p(demand) − log1p(supply)`.
   - *Substantive*: an author keyword, ≥ 3 tagged chunks, an owner-accepted tag, or substantive for a narrower concept (transitively). A broad concept gets most of its documents by inheritance (`n_chunks` 0); without that last rule, *observer* looked uncovered despite its books on state observers. Owner rejections remove the document.
   - Flags: `wiki-only` (no manual or mined definition scoring ≥ `WEAK_MINED`, but a Wikipedia lead), `no-definition`, `no-book`, `few-sources` (≤ 2 substantive documents).
+- **Acquisition list** (`corpus/crossref.py`, `use/acquisitions.py`; `studyapp crossref`, `studyapp acquisitions`; `notes/reports/acquisitions.md`): the papers `missing` finds (cited by ≥ 5 documents, held by none), ranked for buying.
+  - Score = Σ over citing documents of 0.25 + 0.75 × centrality. A document's centrality is the mean core-ness of its top 5 concepts; a concept's core-ness is log1p(documents covering it substantively, as in coverage) over the largest such value. The number of citers counts most; citers from the library's core topics count more (the owner's choice over gap-filling).
+  - Each paper lists the concepts ≥ 2 of its citers share, marks those with no substantive book as *thin*, and shows its Crossref record (title, venue, year, type, authors, world-wide citations) or else a citing reference's text.
+  - *Maybe in the library*: a library document of the same kind whose title (also the title inside a library-genesis download name, and without a subtitle) equals the Crossref title. Books carry no DOI, so `missing` can't see that a cited book is held; requiring the kind keeps the article *Deep learning* off the book of that name.
+  - Crossref: `/works?filter=doi:a,doi:b` with 20 DOIs per request, 1 request/s, through the Wikipedia client (throttling, Retry-After, never raising), generic User-Agent, no contact details. Every DOI asked is cached, found or not; a failed request caches nothing.
 - **Obsidian export:** `notes/books/<title>.md` and `notes/concepts/<pref_label>.md`.
   - Notes get YAML frontmatter (doc_id, kind, doi/isbn, tags) and `[[concept]]` links, so the concept notes become the glossary.
   - This matches the habit in `articles/note/`.
