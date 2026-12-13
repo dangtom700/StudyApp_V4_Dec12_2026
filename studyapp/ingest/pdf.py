@@ -143,6 +143,7 @@ def _extract_all(files: list[Path], jobs: int, window: int, verify_hash: bool, *
         pending: deque = deque()            # (path, future), in input order
         hung = None                         # the file that ran past the timeout
         try:
+            _started(pool, work, jobs)
             while todo and len(pending) < max(window, jobs):
                 f = todo.popleft()
                 pending.append((f, pool.submit(work, f)))
@@ -169,6 +170,21 @@ def _extract_all(files: list[Path], jobs: int, window: int, verify_hash: bool, *
         yield from _isolate(pending, work, timeout, hung)
 
 
+def _ready(_work) -> None:
+    """A no-op task. Its argument is the per-file function, so unpickling it
+    imports that function's module in the worker."""
+
+
+def _started(pool: ProcessPoolExecutor, work, jobs: int) -> ProcessPoolExecutor:
+    """The pool once a worker is up and has imported `work`'s module, so a
+    timeout measures extraction, not process start-up. On Windows a worker is
+    a fresh Python: under load, starting one took longer than the tests' 4 s
+    timeout, and a healthy file or a crash was reported as timed out."""
+    for fut in [pool.submit(_ready, work) for _ in range(jobs)]:
+        fut.result()
+    return pool
+
+
 def _isolate(pending, work, timeout: float, hung: Path | None) -> Iterator[Extracted]:
     """The files in flight when a pool broke, in order: results that were
     already back are kept; the rest are run one at a time."""
@@ -181,7 +197,7 @@ def _isolate(pending, work, timeout: float, hung: Path | None) -> Iterator[Extra
             if f == hung:                   # already waited for once: not again
                 yield _failed(f, f"extraction timed out after {timeout:.0f} s")
                 continue
-            single = single or ProcessPoolExecutor(max_workers=1)
+            single = single or _started(ProcessPoolExecutor(max_workers=1), work, 1)
             try:
                 yield single.submit(work, f).result(timeout=timeout)
             except BrokenProcessPool:

@@ -229,4 +229,4 @@ def test_a_pdf_that_crashes_or_hangs_its_worker_fails_alone(tmp_path):
         "crash1": "the extractor crashed on this file (its worker process died)",
         "hang1": "extraction timed out after 4 s"}
     assert all(r.pages == [r.path.stem] for r in out if not r.error)       # the others all extracted
-    assert time.monotonic() - t0 < 60                                       # the hung worker was killed
+    assert time.monotonic() - t0 < 110      # the hung worker was killed (it sleeps 120 s); each pool's start-up isn't timed

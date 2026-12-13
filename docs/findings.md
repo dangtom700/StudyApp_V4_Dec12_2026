@@ -84,6 +84,7 @@ and the tests.
 
 ## Performance and robustness
 
+- **A worker timeout on Windows counted process start-up** (2026-12-13): `future.result(timeout)` runs from submission, and a new worker is a fresh Python that imports the extractor. Under load that took longer than the tests' 4 s timeout, so the crash test failed about one run in three (a healthy file and a crash were reported as timed out). Each pool now runs a no-op task that loads the work function's module before any timed wait. In production (`PDF_TIMEOUT` 600 s) it never showed.
 - **Tokenizer speed:** on punctuation-free text, NLTK `word_tokenize` equals `str.split()` plus 6 Treebank splits (`cannot` → `can not`, …). V4's `tokenize` uses that and is ~45× faster, with identical output. It is checked against the frozen V3 output (`tests/golden/`) and against `tokenize_reference` on real text.
 - **A correlated `NOT EXISTS … lower(doi)` was planned as a full index scan per row**: minutes at 918k citations. `missing` uses `NOT IN (SELECT lower(doi) …)` (5.7 s). Check `EXPLAIN QUERY PLAN` for `SCAN` inside correlated subqueries on big tables.
 - **Regex catastrophic backtracking on book pages:** a citation pattern with nested repetition (`(?:Author year;)+`) took >1 s per page on long author-year lists and hung the full scan. Patterns run over book text need no nested quantifiers; a test keeps dense citation pages under 0.5 s.
