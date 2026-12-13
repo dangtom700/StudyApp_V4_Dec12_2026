@@ -70,7 +70,7 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 | `export` | the Obsidian vault | yes |
 | `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
 | `crossref` | look up the papers you cite but lack on Crossref (cached; skipped with `--offline`) | yes |
-| `reports` | report notes in the vault: coverage, acquisitions and trends (under a minute) | yes |
+| `reports` | report notes in the vault: coverage, acquisitions, trends and the reading queue, whose ticks it stores (under a minute) | yes |
 | `evalbooks` | fuel-cell book check (seconds) | no |
 | `eval` | article hold-out P@5 / R@10 (minutes) | no |
 | `review` | print the queue of doubtful tags | yes |
@@ -133,7 +133,7 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents c
 
 ```
 studyapp coverage [--top 30] [--flag F] [--csv FILE]   concepts with high demand and few substantive sources
-studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage, acquisitions and trends, linked to the concept notes
+studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage, acquisitions, trends and the reading queue, linked to the concept notes
 ```
 
 - **coverage** ranks every active concept by *demand* (articles whose authors chose it as a keyword)
@@ -159,6 +159,23 @@ studyapp trends [--concept C] [--list rising|falling|new|steady|sparse] [--top 2
   half-year is marked `*`. `--concept PEMFC` shows one concept's counts and shares. These are trends in
   what you collect: a batch of downloads on one topic shows up as rising. Your articles are nearly all from
   2025–2026, so there is no decade-long view. Reads only.
+
+### What to learn next
+
+```
+studyapp queue [--top 20] [--vault DIR]        the concepts you haven't ticked, each with a book and an article
+```
+
+- **queue** lists the gaps in what you know: active concepts that your articles' authors chose as keywords,
+  most articles first, leaving out those you ticked in `notes/reports/queue.md`. Each has its definition,
+  the book that treats it most closely (most tagged chunks, favouring a book focused on it over a handbook
+  with a chapter on it) with 40 pages to start at, and an article (a review when there is one). In the note,
+  tick `[x]` when you know a concept and `[-]` when it doesn't interest you. The next `studyapp reports`
+  stores your ticks and moves the concept to *Known* or *Not interested*; untick it there to bring it back.
+  `queue` applies the note's ticks before they are stored, and only reads. Ticking a broad concept
+  (*fuel cell*) doesn't clear its narrower ones (*PEM fuel cell*). A wrong book (an acronym the tagger
+  matched: *PCM* in a telemetry book for *phase change material*) goes with
+  `studyapp review reject <hash> <concept>`.
 
 ### What to get next
 
@@ -256,6 +273,7 @@ without one:
 - tag verdicts (`review accept|reject`) and concepts you reject;
 - manual definitions;
 - prompt ticks in the vault;
+- reading queue ticks (concepts you know or skip);
 - text you write in vault notes below the marker.
 
 The database is also the only copy of 44 book texts whose PDFs no longer exist. **Back it up**

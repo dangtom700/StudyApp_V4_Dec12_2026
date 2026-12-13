@@ -66,7 +66,7 @@ studyapp/
                    profiles.py, definitions.py, wikipedia.py, define.py (`profiles` + `define`)
   index/           tagger.py (chunk scoring), rollup.py, review.py, evaluate.py, related.py (stored recommendations)
   use/             query.py, passages.py, search.py, concepts.py, recommend.py, prompts.py,
-                   coverage.py, acquisitions.py, trends.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
+                   coverage.py, acquisitions.py, trends.py, queue.py, export_obsidian.py, export_prompts.py, export_reports.py, display.py
 tests/             one test module per area; golden/ holds the frozen V3 tokenizer output
 scripts/           run_pipeline.bat (the whole pipeline, stage by stage)
 ```
@@ -108,6 +108,7 @@ doc_related(seed, other, score, text_cos, concepts, cites, near_copy) -- stored 
 prompt_judgments(prompt, doc_id, verdict, source, at)                 -- owner's ticks on reading lists (v15), never rebuilt
 prompt_baseline(prompt, engine, rank, doc_id, score)                  -- the V2/V3 results for the same prompts (v15)
 crossref_works(doi, found, title, container, year, type, authors, cited_by, fetched_at)   -- Crossref records of missing cited papers (v16)
+concept_knowledge(concept_id PK, verdict CHECK(verdict IN('known','skip')), at)  -- owner's reading-queue ticks (v17), never rebuilt
 build_state(stage PK, fingerprint)                                    -- V3 incremental-build pattern
 ```
 
@@ -198,6 +199,10 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
 - **Concept trends** (`use/trends.py`, `studyapp trends`; `notes/reports/trends.md`): each active concept's share, per half-year from 2023H1, of the dated articles with an author keyword. An article is dated by its accepted date, else its received date; a year alone can't be placed. The owner's tag rejections apply.
   - `change` = log2 of the share over the last 2 half-years against the 4 before (+0.001 on both): rising ≥ +1, falling ≤ −1; *new* = no earlier dated article and ≥ 5 recent; *sparse* = < 8 in both windows. A half-year ending after today is partial.
   - Shares, not counts: the library grew from ~150 to ~2,400 articles a half-year, so every count rises (PEM fuel cell: 25 → 81 articles, 16% → 3% of them). And the window is recent because the articles are: 95% were published in 2025–2026 (2026-12-13).
+- **Reading queue** (`use/queue.py`, `studyapp queue`; `notes/reports/queue.md`): the gaps in what the owner knows. A gap is an active concept with keyword demand that the owner hasn't ticked; gaps are ordered by demand. Ticks (`[x]` known, `[-]` skip) are read back from the note by `reports` into `concept_knowledge` (matched by position against the concept ids in the note's frontmatter, else by the concept note each line links to); `queue` applies them in memory without storing.
+  - Book: over the substantive books (≥ 3 tagged chunks, or owner-accepted; rejected tags left out), the top 50 by tagged chunks, scored by chunks × √(chunks / the book's chunks), so a focused book beats a handbook with a chapter on it. Pages: the first 40-page stretch holding ≥ 80% of the most tagged chunks any stretch holds (a book on the concept throughout starts at its beginning).
+  - Article: a review (title) first, then an author keyword, then the most tagged chunks. Definition: the primary's first sentence.
+  - The broader links are not used: they are head-word based ("machine learning → learning"), so a broad tick doesn't clear narrower concepts.
 - **Obsidian export:** `notes/books/<title>.md` and `notes/concepts/<pref_label>.md`.
   - Notes get YAML frontmatter (doc_id, kind, doi/isbn, tags) and `[[concept]]` links, so the concept notes become the glossary.
   - This matches the habit in `articles/note/`.

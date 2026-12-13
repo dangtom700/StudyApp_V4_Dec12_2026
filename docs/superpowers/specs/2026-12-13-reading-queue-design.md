@@ -45,7 +45,10 @@ lists.
   chunks, the coverage report's rule, or owner-accepted), with owner-rejected tags removed. This is the
   "focused book beats the handbook" rule from the conversation: 50 of 200 chunks scores 25, 60 of 3,000 scores
   8.5, and a 5-chunk pamphlet 3.6. Most chunks alone would pick the handbooks.
-- **The pages to read:** the longest run of tagged chunks no more than 3 pages apart.
+- **The pages to read:** the first 40-page stretch holding at least 80% of the most tagged chunks any stretch
+  holds. The first version, the longest run of tagged chunks at most 3 pages apart, said "pp. 1–558" on the
+  real library: a book on the concept throughout is one long run. The densest 40 pages alone gave pp. 493–535 of
+  a PEM fuel cell handbook. Now the MPC book starts at pp. 8–49.
 - **Best article:** a review (title with review / survey / overview / tutorial / state of the art) first, then
   an author-keyword article, then the most tagged chunks.
 - **Ticks are read by position** against the concept ids in the note's frontmatter, as the prompt lists are. When

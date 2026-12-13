@@ -943,12 +943,43 @@ def cmd_trends(args) -> int:
     return 0
 
 
+def cmd_queue(args) -> int:
+    from studyapp.use.display import display_title
+    from studyapp.use.export_reports import concept_note_names
+    from studyapp.use.queue import knowledge, queue, read_queue_ticks
+
+    paths = load_paths()
+    note = (args.vault or paths.root / "notes") / "reports" / "queue.md"
+    conn = db.connect_readonly(paths.db)
+    try:
+        ticks = read_queue_ticks(note, lambda: concept_note_names(conn)) or {}
+        stored = knowledge(conn)
+        q = queue(conn, ticks, top=args.top)
+    finally:
+        conn.close()
+    pending = sum(1 for cid, v in ticks.items() if stored.get(cid) != v)
+    print(f"{len(q.open):,} open gaps · {len(q.known):,} known · {len(q.skipped):,} not interested "
+          f"(tick them in {note})")
+    if pending:
+        print(f"  your ticks in the note: {pending:,} not yet stored, applied here (`studyapp reports` stores them)")
+    for n, g in enumerate(q.open[:args.top], 1):
+        print(f"\n{n:4}  {g.label}   keyword of {g.demand:,} articles · {g.books:,} books, {g.articles:,} articles")
+        if g.definition:
+            print(f"      {g.definition}")
+        if g.book:
+            where = f", pp. {g.book.pages[0]}–{g.book.pages[1]}" if g.book.pages else ""
+            print(f"      book:    {display_title(g.book.title, g.book.doc_id)[:90]}{where}")
+        if g.article:
+            print(f"      article: {display_title(g.article.title, g.article.doc_id)[:90]}")
+    return 0
+
+
 def cmd_reports(args) -> int:
     from studyapp.use.export_reports import export_reports
 
     paths = load_paths()
     vault = args.vault or paths.root / "notes"
-    conn = db.connect_readonly(paths.db)
+    conn = db.connect(paths.db)              # the queue note's ticks are stored (owner data)
     try:
         result = export_reports(conn, vault, min_citers=args.min)
     finally:
@@ -1296,7 +1327,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--csv", type=Path, help="write every concept's articles per half-year to this CSV file")
     p.set_defaults(func=cmd_trends)
 
-    p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, trends)")
+    p = sub.add_parser("queue", help="what to learn next: the concepts you haven't ticked, with a book and an article")
+    p.add_argument("--top", type=int, default=20, help="list the top N (default: 20)")
+    p.add_argument("--vault", type=Path, help="vault with reports/queue.md, whose ticks apply (default: <STUDYAPP_ROOT>/notes)")
+    p.set_defaults(func=cmd_queue)
+
+    p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, "
+                                       "trends, reading queue); store the queue's ticks")
     p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
     p.add_argument("--min", type=int, default=5, help="acquisitions: papers cited by at least N documents (default: 5)")
     p.set_defaults(func=cmd_reports)

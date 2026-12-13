@@ -72,6 +72,10 @@ and the tests.
   thin concept whose definition comes from a book is worth checking before buying for it. Also, broad concepts
   hold most documents by inheritance (`n_chunks` 0): *observer* has 373 of its 388 that way, so coverage counts a
   document substantive for a broad concept when it is for a narrower one.
+- **An acronym can tag a whole unrelated book** (2026-12-13): the reading queue picked *Introduction to PCM
+  Telemetering Systems* (pulse-code modulation) as the book for *phase change material*, whose acronym is PCM. A
+  book that uses the acronym on every page looks perfectly focused, so the queue's focus rule favours it. Fixed
+  per book with `review reject`; a fix in the tagger would need the acronym's expansion nearby.
 
 ## Ranking
 

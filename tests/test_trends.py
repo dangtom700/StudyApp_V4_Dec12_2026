@@ -137,4 +137,4 @@ def test_report_note(library, tmp_path):
     assert "## Rising" in text and "[Digital twin](../concepts/" in text
     assert text.index("## Rising") < text.index("Digital twin") < text.index("## Falling")
     assert "trends.md" in (tmp_path / "notes" / "reports" / "INDEX.md").read_text(encoding="utf-8")
-    assert res.written == 4                                         # coverage, acquisitions, trends, index
+    assert res.written == 5                                         # coverage, acquisitions, trends, queue, index

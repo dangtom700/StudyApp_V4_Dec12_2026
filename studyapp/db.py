@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -426,9 +426,20 @@ CREATE TABLE crossref_works (
 ) WITHOUT ROWID;
 """
 
+# Owner data: the concepts the owner ticked in the reading queue note
+# (use/queue.py): known, or not interested. Never rewritten by a rebuild, and no
+# cascade: a concept id is never reused, so a row outliving its concept is inert.
+SCHEMA_V17 = """
+CREATE TABLE concept_knowledge (
+    concept_id INTEGER PRIMARY KEY,
+    verdict    TEXT NOT NULL CHECK (verdict IN ('known', 'skip')),
+    at         TEXT NOT NULL
+);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16]
+                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

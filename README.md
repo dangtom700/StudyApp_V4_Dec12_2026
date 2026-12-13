@@ -180,6 +180,7 @@ frozen output of the previous version's tokenizer, which the new one must match 
 | Where the library is thin | `studyapp coverage --flag no-book` |
 | What to get next | `studyapp crossref` then `studyapp acquisitions --top 30` |
 | Concepts rising and falling | `studyapp trends` · `studyapp trends --concept PEMFC` |
+| What to learn next | `studyapp queue` · tick known concepts in `notes/reports/queue.md` |
 | Rate or mark a document | `studyapp meta <hash> --status read --rating 5` |
 | Check doubtful tags | `studyapp review` · `studyapp review reject <hash> <concept>` |
 | Rebuild the vault | `studyapp export --related 10` |
@@ -220,7 +221,7 @@ docs/             architecture, usage, findings, code reviews
   ever held in memory.
 - **Every stage fingerprints all its inputs.** It skips work whose inputs haven't changed, and stages
   whose output depends on the whole library rebuild whole when anything changes.
-- **Your data is never rebuilt.** Ratings, read status, tag verdicts, manual definitions and prompt ticks
+- **Your data is never rebuilt.** Ratings, read status, tag verdicts, manual definitions, prompt ticks and reading-queue ticks
   live in their own tables. They are applied when results are read, so they take effect at once and
   survive every rebuild.
 
