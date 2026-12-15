@@ -38,7 +38,7 @@ from typing import Iterator
 
 from studyapp.config import EMPTY_TEXT_MIN_WORDS, Paths
 from studyapp.corpus.chunk import chunk_text, page_span, page_starts
-from studyapp.corpus.doi_match import doi_rows, effective_doi
+from studyapp.corpus.doi_match import effective_doi
 from studyapp.ingest.identity import find_article_doi, is_sha256, provisional_kind
 from studyapp.ingest.names import import_name_maps, refresh_titles, titles
 from studyapp.text import text_status
@@ -337,7 +337,6 @@ def ingest_pdfs(
     batch = max(1, batch)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     results = _extract_all(todo, jobs, window=batch, verify_hash=corpus == "articles")
-    known = doi_rows(conn)           # DOIs learned or set by the owner: page 1 doesn't show them
     for i, ex in enumerate(results, 1):
         if ex.error is not None:
             result.failed.append((ex.doc_id, ex.error))
@@ -345,7 +344,9 @@ def ingest_pdfs(
             if ex.sha256 is not None and ex.sha256 != ex.doc_id:
                 result.hash_mismatch.append(ex.doc_id)
             page1 = find_article_doi(ex.pages[0]) if ex.pages else None
-            row = known.get(ex.doc_id)
+            # Read per document, not once per run: `meta --doi` takes no run lock, and an
+            # owner DOI set while a long run extracts must not be overwritten from a snapshot.
+            row = conn.execute("SELECT doi, source FROM doc_doi WHERE doc_id = ?", (ex.doc_id,)).fetchone()
             doi = effective_doi(page1, row)
             # Any DOI makes it an article; after the owner's "none" it keeps the kind it
             # has: kind must not flip because of `meta --doi` (it moves the vault note).

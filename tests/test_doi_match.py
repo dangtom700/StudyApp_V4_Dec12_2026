@@ -222,3 +222,38 @@ def test_cli_meta_doi(v4, source_paths, ingested, monkeypatch, capsys):
     assert doi_of(v4, ingested) == "10.1234/x"                        # nothing written
     assert cli.main(["meta", ingested[:12], "--doi", "none"]) == 0
     assert "doi: none (set by you)" in capsys.readouterr().out
+
+
+# --- review fixes -------------------------------------------------------------------
+
+def test_an_owner_doi_set_while_ingest_runs_is_kept(v4, source_paths, monkeypatch):
+    """meta takes no run lock: an owner DOI set mid-run must not be overwritten from a stale snapshot."""
+    import studyapp.ingest.pdf as pdf
+
+    sha, _ = _put(source_paths.articles_dir, _make_pdf([_words("plain", 500)]))
+    _ingest(v4, source_paths)
+    real = pdf._extract_all
+
+    def racing(*args, **kw):
+        for ex in real(*args, **kw):
+            set_owner_doi(v4, sha, "10.1234/late")            # the owner, while the file is being extracted
+            yield ex
+
+    monkeypatch.setattr(pdf, "_extract_all", racing)
+    _ingest(v4, source_paths, force=True)
+    assert doi_of(v4, sha) == "10.1234/late"
+
+
+def test_formula_and_entity_titles_match(lib):
+    assert norm("Reduction of CO<sub>2</sub> &amp; H<sub>2</sub>O") == norm("Reduction of CO₂ & H2O") == "reduction of co2 h2o"
+    add_record(lib, "10.1/co2", "Electroreduction of CO<sub>2</sub> to fuels", ["Kuhl, Kendra"])
+    add_doc(lib, "e" * 64, "Energy Environ. Sci.\nElectroreduction of CO2\nto fuels\nK. P. Kuhl")
+    assert {x.doc_id: x.doi for x in learn_dois(lib).learned}["e" * 64] == "10.1/co2"
+
+
+def test_cli_crossref_names_ambiguous_documents(lib, source_paths, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    add_record(lib, "10.1/rf2", "Random Forests", ["Breiman, Leo"])
+    assert cli.main(["crossref", "--offline"]) == 0
+    out = capsys.readouterr().out
+    assert "ambiguous: Random Forest - Lep Breiman" in out and RF_DOC[:12] in out

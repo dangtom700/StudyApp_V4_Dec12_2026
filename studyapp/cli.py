@@ -858,10 +858,14 @@ def cmd_crossref(args) -> int:
                   + f"; {len(dois) - r.asked - r.skipped:,} already cached")
         # Downloaded papers whose PDF shows no DOI on page 1: matched to the cached records.
         m = learn_dois(conn)
+        ambiguous = [(d, conn.execute("SELECT title FROM documents WHERE doc_id = ?", (d,)).fetchone()[0])
+                     for d in m.ambiguous]
     finally:
         conn.close()
     for x in m.learned:
         print(f"  learned: {(x.title or x.doc_id)[:80]} -> {x.doi}")
+    for d, title in ambiguous:          # matches several papers: the owner decides (`meta --doi`)
+        print(f"  ambiguous: {(title or '')[:80]} ({d[:12]})")
     n = len(m.learned)
     print(f"{n:,} DOI{'' if n == 1 else 's'} learned from Crossref titles"
           + (f"; {len(m.ambiguous):,} ambiguous (left alone)" if m.ambiguous else ""))

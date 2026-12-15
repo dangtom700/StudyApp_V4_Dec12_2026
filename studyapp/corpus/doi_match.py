@@ -25,6 +25,7 @@ on books the same rule matched mostly wrong records.
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 import sqlite3
@@ -55,8 +56,10 @@ def effective_doi(page1: str | None, row: DoiRow | None) -> str | None:
 
 
 def norm(text: str) -> str:
-    """Words of `text`, compared without markup, ligatures (ﬁ), accents or case."""
-    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", _TAG_RE.sub(" ", text or "")))
+    """Words of `text`, compared without markup, entities, ligatures (ﬁ), accents or case.
+    Tags go without a space: Crossref's `CO<sub>2</sub>` is the PDF's `CO2` (or `CO₂`)."""
+    text = html.unescape(_TAG_RE.sub("", text or ""))
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text))
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     return " ".join(_WORD_RE.findall(text.lower()))
 
