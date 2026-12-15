@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -437,9 +437,24 @@ CREATE TABLE concept_knowledge (
 );
 """
 
+# v18: DOIs not found on page 1: learned from a Crossref title match, or set by the
+# owner (corpus/doi_match.py). Owner rows are owner data: never rewritten by a rebuild.
+# documents.doi holds the effective DOI (owner > page 1 > Crossref title), so every
+# reader of documents.doi sees these. No FK, like concept_knowledge.
+SCHEMA_V18 = """
+CREATE TABLE doc_doi (
+    doc_id   TEXT PRIMARY KEY,
+    doi      TEXT,              -- lowercase; NULL only for owner rows: "this document has no DOI"
+    source   TEXT NOT NULL CHECK (source IN ('crossref-title', 'owner')),
+    evidence TEXT,              -- crossref-title: the Crossref title matched
+    at       TEXT NOT NULL,
+    CHECK (doi IS NOT NULL OR source = 'owner')
+);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17]
+                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

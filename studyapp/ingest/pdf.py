@@ -38,6 +38,7 @@ from typing import Iterator
 
 from studyapp.config import EMPTY_TEXT_MIN_WORDS, Paths
 from studyapp.corpus.chunk import chunk_text, page_span, page_starts
+from studyapp.corpus.doi_match import doi_rows, effective_doi
 from studyapp.ingest.identity import find_article_doi, is_sha256, provisional_kind
 from studyapp.ingest.names import import_name_maps, refresh_titles, titles
 from studyapp.text import text_status
@@ -336,15 +337,19 @@ def ingest_pdfs(
     batch = max(1, batch)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     results = _extract_all(todo, jobs, window=batch, verify_hash=corpus == "articles")
+    known = doi_rows(conn)           # DOIs learned or set by the owner: page 1 doesn't show them
     for i, ex in enumerate(results, 1):
         if ex.error is not None:
             result.failed.append((ex.doc_id, ex.error))
         else:
             if ex.sha256 is not None and ex.sha256 != ex.doc_id:
                 result.hash_mismatch.append(ex.doc_id)
-            doi = find_article_doi(ex.pages[0]) if ex.pages else None
+            page1 = find_article_doi(ex.pages[0]) if ex.pages else None
+            doi = effective_doi(page1, known.get(ex.doc_id))
             meta = {
-                "kind": "book" if corpus == "books" else provisional_kind(doi, len(ex.pages)),
+                # Any DOI makes it an article, and an owner's "none" never makes it a book:
+                # kind must not flip on a later re-extraction (it moves the vault note).
+                "kind": "book" if corpus == "books" else provisional_kind(page1 or doi, len(ex.pages)),
                 "title": title_of.get(ex.doc_id),
                 "doi": doi,
                 "source_path": logical_prefix + ex.path.name,
