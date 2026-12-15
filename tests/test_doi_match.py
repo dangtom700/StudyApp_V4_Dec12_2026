@@ -1,11 +1,14 @@
 """DOIs not found on page 1: learned from a Crossref title match, or set by the owner
 (corpus/doi_match.py, `studyapp crossref`, `studyapp meta --doi`)."""
+import json
 import sqlite3
 
 import pytest
 from test_pdf import DOI, _ingest, _make_pdf, _put, _words
 
-from studyapp.corpus.doi_match import effective_doi
+from studyapp import cli
+from studyapp.corpus import crossref
+from studyapp.corpus.doi_match import effective_doi, learn_dois, norm
 
 
 def doi_of(conn, sha):
@@ -57,3 +60,102 @@ def test_a_doi_from_any_source_makes_a_long_file_an_article(v4, source_paths, mo
     v4.commit()
     _ingest(v4, source_paths, force=True)
     assert (kind_of(v4, sha), doi_of(v4, sha)) == ("article", "10.1/mine")
+
+
+# --- the matcher ------------------------------------------------------------------
+
+RF = "10.1023/a:1010933404324"
+RF_DOC, OTHER_DOC, COPY_DOC = "r" * 64, "o" * 64, "c" * 64
+PAGE = "Machine Learning, 45, 5–32, 2001\nc 2001 Kluwer\nRandom\nForests\nLEO BREIMAN\nStatistics Department"
+
+
+def add_doc(conn, doc_id, page, title=None):
+    conn.execute("INSERT INTO documents(doc_id, kind, title, text_status, text_source, ingested_at) "
+                 "VALUES (?, 'article', ?, 'ok', 'pdf', 'now')", (doc_id, title or f"doc {doc_id[:4]}"))
+    conn.execute("INSERT INTO pages(doc_id, page_no, text) VALUES (?, 1, ?)", (doc_id, page))
+    conn.commit()
+
+
+def set_page(conn, doc_id, page):
+    conn.execute("UPDATE pages SET text = ? WHERE doc_id = ? AND page_no = 1", (page, doc_id))
+    conn.commit()
+
+
+def add_record(conn, doi, title, authors, type_="journal-article"):
+    conn.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES (?, 1, ?, ?, ?, 'now')",
+                 (doi, title, type_, json.dumps(authors)))
+    conn.commit()
+
+
+def remove_record(conn, doi):
+    conn.execute("DELETE FROM crossref_works WHERE doi = ?", (doi,))
+    conn.commit()
+
+
+@pytest.fixture
+def lib(v4):
+    add_doc(v4, RF_DOC, PAGE, "Random Forest - Lep Breiman")
+    add_doc(v4, OTHER_DOC, "Some other paper\nA. Nobody\nAbstract")
+    add_record(v4, RF, "Random Forests", ["Breiman, Leo"])
+    return v4
+
+
+def test_learns_a_title_split_over_two_lines_with_the_author(lib):
+    r = learn_dois(lib)
+    assert [(x.doc_id, x.doi, x.crossref_title) for x in r.learned] == [(RF_DOC, RF, "Random Forests")]
+    assert r.learned[0].title == "Random Forest - Lep Breiman"
+    assert doi_of(lib, RF_DOC) == RF and doi_of(lib, OTHER_DOC) is None
+    assert lib.execute("SELECT source, evidence FROM doc_doi WHERE doc_id = ?", (RF_DOC,)).fetchone() == (
+        "crossref-title", "Random Forests")
+
+
+@pytest.mark.parametrize("page, case", [
+    (PAGE.replace("LEO BREIMAN", "LEO SMITH"), "author missing"),
+    (PAGE.replace("Random\nForests", "Random Forests and more"), "title only part of a line"),
+    ("\n".join(f"line {i}" for i in range(40)) + "\n" + PAGE, "past line 40"),
+])
+def test_no_match(lib, page, case):
+    set_page(lib, RF_DOC, page)
+    assert learn_dois(lib).learned == [], case
+
+
+def test_books_records_and_documents_with_a_doi_or_owner_row_are_skipped(lib):
+    lib.execute("UPDATE crossref_works SET type = 'book' WHERE doi = ?", (RF,))
+    assert learn_dois(lib).learned == []
+    lib.execute("UPDATE crossref_works SET type = 'journal-article' WHERE doi = ?", (RF,))
+    lib.execute("INSERT INTO doc_doi VALUES (?, NULL, 'owner', NULL, 'now')", (RF_DOC,))     # owner said none
+    set_page(lib, OTHER_DOC, PAGE)
+    lib.execute("UPDATE documents SET doi = '10.1/page' WHERE doc_id = ?", (OTHER_DOC,))     # same page, a page-1 DOI
+    lib.commit()
+    assert learn_dois(lib).learned == [] and doi_of(lib, OTHER_DOC) == "10.1/page" and doi_of(lib, RF_DOC) is None
+
+
+def test_two_dois_for_one_document_is_ambiguous_one_doi_for_two_documents_applies_to_both(lib):
+    add_record(lib, "10.1/rf2", "Random Forests", ["Breiman, Leo"])
+    r = learn_dois(lib)
+    assert r.ambiguous == [RF_DOC] and r.learned == [] and doi_of(lib, RF_DOC) is None
+    remove_record(lib, "10.1/rf2")
+    add_doc(lib, COPY_DOC, PAGE)
+    assert sorted(x.doc_id for x in learn_dois(lib).learned) == sorted([RF_DOC, COPY_DOC])
+
+
+def test_second_run_learns_nothing(lib):
+    assert len(learn_dois(lib).learned) == 1
+    assert learn_dois(lib).learned == []
+
+
+def test_accents_ligatures_caps_and_markup(lib):
+    assert norm("<i>E\ufb03cient</i> W\u00e4chter") == "efficient wachter"
+    add_record(lib, "10.1/heur", "<i>Efficient</i> heuristic", ["W\u00e4chter, Andreas"])
+    add_doc(lib, "a" * 64, "EFFICIENT\nHEURISTIC\nA. W\u00e4chter")
+    add_doc(lib, "b" * 64, "e\ufb03cient\nheuristic\nA. Wachter")
+    got = {x.doc_id: x.doi for x in learn_dois(lib).learned}
+    assert got["a" * 64] == got["b" * 64] == "10.1/heur"
+
+
+def test_cli_crossref_offline_still_learns(lib, source_paths, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    monkeypatch.setattr(crossref, "client", lambda **kw: pytest.fail("no client when offline"))
+    assert cli.main(["crossref", "--offline"]) == 0
+    out = capsys.readouterr().out
+    assert "Random Forest - Lep Breiman" in out and RF in out and "1 DOI learned" in out

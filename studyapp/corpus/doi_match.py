@@ -14,12 +14,30 @@ documents.doi so that every reader of that column sees it, is by precedence:
 3. a crossref-title row.
 
 Ingest applies it after every re-extraction (it rewrites documents.doi from page 1).
+
+The matcher (`learn_dois`, run by `studyapp crossref`, offline too) gives a DOI-less
+article the DOI of a cached Crossref record (a paper the library cites but lacks) when
+the record's title fills whole lines near the top of page 1 and its first author's
+family name is on that page. Whole lines, not a substring: on the real library a
+substring test matched 10 wrong papers (the book "Model predictive control" inside
+paper titles), whole lines none of 125. Books are left to the owner (`meta --doi`):
+on books the same rule matched mostly wrong records.
 """
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 DoiRow = tuple[str | None, str]       # (doi, source)
+
+HEAD_LINES = 40                       # non-empty lines of page 1 where a title block may be
+BLOCK_LINES = 4                       # a title wraps over at most this many lines
+_TAG_RE = re.compile(r"<[^>]*>")      # Crossref titles carry markup: <i>, <scp>, MathML
+_WORD_RE = re.compile(r"[a-z0-9]+")
 
 
 def doi_rows(conn: sqlite3.Connection) -> dict[str, DoiRow]:
@@ -34,3 +52,78 @@ def effective_doi(page1: str | None, row: DoiRow | None) -> str | None:
     if row and row[1] == "owner":
         return row[0]
     return page1 or (row[0] if row else None)
+
+
+def norm(text: str) -> str:
+    """Words of `text`, compared without markup, ligatures (ﬁ), accents or case."""
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", _TAG_RE.sub(" ", text or "")))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(_WORD_RE.findall(text.lower()))
+
+
+@dataclass
+class Learned:
+    doc_id: str
+    doi: str
+    title: str | None                 # the library document's
+    crossref_title: str
+
+
+@dataclass
+class MatchResult:
+    learned: list[Learned] = field(default_factory=list)
+    ambiguous: list[str] = field(default_factory=list)       # doc_ids matching several DOIs: left alone
+
+
+def _records(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str, str]]]:
+    """norm(title) -> [(doi, first author's family name, title)] for the cached records
+    a DOI-less article may be: found, not a book or chapter, not held by any document."""
+    from studyapp.use.acquisitions import BOOK_TYPES        # here: ingest imports this module
+    not_article = BOOK_TYPES | {"book-chapter"}
+    held = {d for (d,) in conn.execute("SELECT lower(doi) FROM documents WHERE doi IS NOT NULL")}
+    out: dict[str, list[tuple[str, str, str]]] = {}
+    for doi, title, type_, authors in conn.execute(
+            "SELECT doi, title, type, authors FROM crossref_works WHERE found = 1 AND title IS NOT NULL"):
+        names = json.loads(authors or "[]")
+        surname = norm(names[0].split(",")[0]).split()[-1:] if names else []
+        key = norm(title)
+        if type_ in not_article or doi in held or not surname or len(key.split()) < 2:
+            continue
+        out.setdefault(key, []).append((doi, surname[0], title))
+    return out
+
+
+def _blocks(page: str):
+    lines = [n for n in (norm(line) for line in page.split("\n")) if n][:HEAD_LINES]
+    for i in range(len(lines)):
+        for k in range(1, BLOCK_LINES + 1):
+            if i + k <= len(lines):
+                yield " ".join(lines[i:i + k])
+
+
+def learn_dois(conn: sqlite3.Connection) -> MatchResult:
+    """Give DOI-less articles the DOI of a cached Crossref record they match (see the
+    module doc). Writes a crossref-title row and documents.doi, committing per document."""
+    result = MatchResult()
+    records = _records(conn)
+    if not records:
+        return result
+    docs = conn.execute(
+        "SELECT d.doc_id, d.title, p.text FROM documents d JOIN pages p ON p.doc_id = d.doc_id AND p.page_no = 1 "
+        "WHERE d.kind = 'article' AND d.text_status = 'ok' AND d.doi IS NULL "
+        "AND d.doc_id NOT IN (SELECT doc_id FROM doc_doi) ORDER BY d.doc_id").fetchall()
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for doc_id, title, page in docs:
+        words = set(norm(page).split())
+        hits = {(doi, ctitle) for b in _blocks(page) for doi, surname, ctitle in records.get(b, ())
+                if surname in words}
+        if len({doi for doi, _ in hits}) > 1:
+            result.ambiguous.append(doc_id)
+        elif hits:
+            doi, ctitle = min(hits)
+            conn.execute("INSERT INTO doc_doi(doc_id, doi, source, evidence, at) VALUES (?, ?, 'crossref-title', ?, ?)",
+                         (doc_id, doi, ctitle, now))
+            conn.execute("UPDATE documents SET doi = ? WHERE doc_id = ?", (doi, doc_id))
+            conn.commit()
+            result.learned.append(Learned(doc_id, doi, title, ctitle))
+    return result

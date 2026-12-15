@@ -825,24 +825,32 @@ def cmd_coverage(args) -> int:
 def cmd_crossref(args) -> int:
     from studyapp.corpus import crossref
     from studyapp.corpus.citations import missing
+    from studyapp.corpus.doi_match import learn_dois
 
-    if args.offline:
-        print("offline: Crossref not asked (`studyapp acquisitions` uses what is cached)")
-        return 0
     conn = db.connect(load_paths().db)
     try:
-        dois = [m.doi for m in missing(conn, args.min, None)]
-        r = crossref.lookup(conn, dois, crossref.client(), force=args.force,
-                            progress=lambda done, total: print(f"\r  {done:,}/{total:,} DOIs", end="", flush=True))
+        if args.offline:
+            print("offline: Crossref not asked (`studyapp acquisitions` uses what is cached)")
+        else:
+            dois = [m.doi for m in missing(conn, args.min, None)]
+            r = crossref.lookup(conn, dois, crossref.client(), force=args.force,
+                                progress=lambda done, total: print(f"\r  {done:,}/{total:,} DOIs", end="", flush=True))
+            if r.asked:
+                print()
+            print(f"{len(dois):,} papers cited by >= {args.min} of your documents and not in the library: "
+                  f"{r.asked:,} asked ({r.requests} requests): {r.found:,} found, {r.not_found:,} unknown to Crossref"
+                  + (f", {r.failed:,} in requests that failed (tried again next run)" if r.failed else "")
+                  + (f", {r.skipped} skipped (a comma in the DOI)" if r.skipped else "")
+                  + f"; {len(dois) - r.asked - r.skipped:,} already cached")
+        # Downloaded papers whose PDF shows no DOI on page 1: matched to the cached records.
+        m = learn_dois(conn)
     finally:
         conn.close()
-    if r.asked:
-        print()
-    print(f"{len(dois):,} papers cited by >= {args.min} of your documents and not in the library: "
-          f"{r.asked:,} asked ({r.requests} requests): {r.found:,} found, {r.not_found:,} unknown to Crossref"
-          + (f", {r.failed:,} in requests that failed (tried again next run)" if r.failed else "")
-          + (f", {r.skipped} skipped (a comma in the DOI)" if r.skipped else "")
-          + f"; {len(dois) - r.asked - r.skipped:,} already cached")
+    for x in m.learned:
+        print(f"  learned: {(x.title or x.doc_id)[:80]} -> {x.doi}")
+    n = len(m.learned)
+    print(f"{n:,} DOI{'' if n == 1 else 's'} learned from Crossref titles"
+          + (f"; {len(m.ambiguous):,} ambiguous (left alone)" if m.ambiguous else ""))
     return 0
 
 
@@ -1363,7 +1371,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("crossref", help="look up the papers you cite but lack on Crossref: title, venue, authors (cached)")
     p.add_argument("--min", type=int, default=5, help="papers cited by at least N documents (default: 5)")
     p.add_argument("--force", action="store_true", help="ask again for DOIs already cached")
-    p.add_argument("--offline", action="store_true", help="ask nothing (for the pipeline's --offline)")
+    p.add_argument("--offline", action="store_true",
+                   help="ask nothing; still learn DOIs from what is cached (for the pipeline's --offline)")
     p.set_defaults(func=cmd_crossref)
 
     p = sub.add_parser("acquisitions", help="papers to get next: cited most by your documents, core topics first")
