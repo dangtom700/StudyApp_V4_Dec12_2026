@@ -127,3 +127,71 @@ def learn_dois(conn: sqlite3.Connection) -> MatchResult:
             conn.commit()
             result.learned.append(Learned(doc_id, doi, title, ctitle))
     return result
+
+
+# --- the owner's DOIs (`studyapp meta <doc> --doi DOI|none|reset`) --------------------
+
+_PASTED_PREFIX_RE = re.compile(r"(?i)^(?:https?://(?:dx\.)?doi\.org/|doi\s*:\s*)")
+
+
+def parse_doi(value: str) -> str:
+    """A DOI as the owner may paste it (bare, `doi:...`, a doi.org link): cleaned, lowercase."""
+    from studyapp.ingest.identity import DOI_RE, clean_doi
+
+    doi = clean_doi(_PASTED_PREFIX_RE.sub("", value.strip()))
+    if not DOI_RE.fullmatch(doi):
+        raise ValueError(value)
+    return doi.lower()
+
+
+@dataclass
+class OwnerDoi:
+    doi: str | None                   # the document's DOI now
+    made_article: bool                # a file from articles/ filed as a book became an article
+    others: list[str]                 # other documents holding the same DOI (a second copy?)
+
+
+def _page1_doi(conn: sqlite3.Connection, doc_id: str) -> str | None:
+    from studyapp.ingest.identity import find_article_doi
+
+    row = conn.execute("SELECT text FROM pages WHERE doc_id = ? AND page_no = 1", (doc_id,)).fetchone()
+    return find_article_doi(row[0]) if row else None
+
+
+def set_owner_doi(conn: sqlite3.Connection, doc_id: str, value: str) -> OwnerDoi:
+    """`value`: a DOI (kept across re-extraction), "none" (no DOI: also undoes a wrong
+    match, and the matcher won't redo it) or "reset" (back to page 1's; the matcher may
+    learn one again). Raises ValueError for anything else. Commits."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    command = value.strip().lower()
+    made_article, others = False, []
+    if command == "reset":
+        conn.execute("DELETE FROM doc_doi WHERE doc_id = ?", (doc_id,))
+        doi = _page1_doi(conn, doc_id)
+    else:
+        doi = None if command == "none" else parse_doi(value)
+        conn.execute("INSERT INTO doc_doi(doc_id, doi, source, evidence, at) VALUES (?, ?, 'owner', NULL, ?) "
+                     "ON CONFLICT(doc_id) DO UPDATE SET doi = excluded.doi, source = 'owner', evidence = NULL, "
+                     "at = excluded.at", (doc_id, doi, now))
+        if doi:
+            # As ingest would: any DOI makes a file from articles/ an article.
+            made_article = conn.execute(
+                "UPDATE documents SET kind = 'article' WHERE doc_id = ? AND kind = 'book' "
+                "AND source_path LIKE 'articles/%'", (doc_id,)).rowcount > 0
+            others = [d for (d,) in conn.execute(
+                "SELECT doc_id FROM documents WHERE lower(doi) = ? AND doc_id != ? ORDER BY doc_id", (doi, doc_id))]
+    conn.execute("UPDATE documents SET doi = ? WHERE doc_id = ?", (doi, doc_id))
+    conn.commit()
+    return OwnerDoi(doi, made_article, others)
+
+
+def doi_source(conn: sqlite3.Connection, doc_id: str) -> str:
+    """Where a document's DOI came from: "page 1", "learned from Crossref title",
+    "set by you" (also for the owner's "none"), or "" when it has none."""
+    row = doi_rows(conn).get(doc_id)
+    if row and row[1] == "owner":
+        return "set by you"
+    (doi,) = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (doc_id,)).fetchone() or (None,)
+    if not doi:
+        return ""
+    return "learned from Crossref title" if row and row[0] == doi.lower() else "page 1"

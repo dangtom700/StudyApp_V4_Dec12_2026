@@ -588,9 +588,22 @@ def cmd_recommend(args) -> int:
 def cmd_meta(args) -> int:
     from datetime import datetime, timezone
 
+    from studyapp.corpus.doi_match import doi_source, set_owner_doi
+
     conn = db.connect(load_paths().db)
     try:
         doc_id = _resolve_doc(conn, args.doc)
+        if args.doi is not None:
+            try:
+                changed = set_owner_doi(conn, doc_id, args.doi)
+            except ValueError:
+                raise SystemExit(f"not a DOI: {args.doi!r} (give a DOI, none or reset)") from None
+            for other in changed.others:
+                print(f"  warning: {other[:12]} already has this DOI (a second copy?)")
+            if changed.made_article:
+                print("  now an article (was filed as a book)")
+        doi, source = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()[0], \
+            doi_source(conn, doc_id)
         if args.status or args.rating is not None or args.note is not None:
             if args.rating is not None and not 1 <= args.rating <= 5:
                 raise SystemExit("--rating is 1 to 5")
@@ -609,6 +622,7 @@ def cmd_meta(args) -> int:
     print(f"{doc_id}\n  status: {status or '-'}   rating: {rating or '-'}   updated: {at or '-'}")
     if note:
         print(f"  note: {note}")
+    print(f"  doi: {doi} ({source})" if doi else "  doi: none (set by you)" if source else "  doi: -")
     return 0
 
 
@@ -1437,6 +1451,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--status", choices=["unread", "reading", "read"])
     p.add_argument("--rating", type=int, help="1-5; recommendations favour higher-rated documents")
     p.add_argument("--note", help="a short note")
+    p.add_argument("--doi", help="a DOI the PDF doesn't show (kept across re-extraction); none: this document has "
+                                 "no DOI, or undo a wrong match; reset: back to page 1's")
     p.set_defaults(func=cmd_meta)
 
     p = sub.add_parser("export", help="write an Obsidian vault: concept, book and article notes (M4)")

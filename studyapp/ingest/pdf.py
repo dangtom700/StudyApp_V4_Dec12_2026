@@ -345,11 +345,14 @@ def ingest_pdfs(
             if ex.sha256 is not None and ex.sha256 != ex.doc_id:
                 result.hash_mismatch.append(ex.doc_id)
             page1 = find_article_doi(ex.pages[0]) if ex.pages else None
-            doi = effective_doi(page1, known.get(ex.doc_id))
+            row = known.get(ex.doc_id)
+            doi = effective_doi(page1, row)
+            # Any DOI makes it an article; after the owner's "none" it keeps the kind it
+            # has: kind must not flip because of `meta --doi` (it moves the vault note).
+            kept = (conn.execute("SELECT kind FROM documents WHERE doc_id = ?", (ex.doc_id,)).fetchone()
+                    if row == (None, "owner") else None)
             meta = {
-                # Any DOI makes it an article, and an owner's "none" never makes it a book:
-                # kind must not flip on a later re-extraction (it moves the vault note).
-                "kind": "book" if corpus == "books" else provisional_kind(page1 or doi, len(ex.pages)),
+                "kind": "book" if corpus == "books" else kept[0] if kept else provisional_kind(page1 or doi, len(ex.pages)),
                 "title": title_of.get(ex.doc_id),
                 "doi": doi,
                 "source_path": logical_prefix + ex.path.name,

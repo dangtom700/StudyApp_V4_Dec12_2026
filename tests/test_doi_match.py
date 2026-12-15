@@ -8,7 +8,7 @@ from test_pdf import DOI, _ingest, _make_pdf, _put, _words
 
 from studyapp import cli
 from studyapp.corpus import crossref
-from studyapp.corpus.doi_match import effective_doi, learn_dois, norm
+from studyapp.corpus.doi_match import doi_rows, doi_source, effective_doi, learn_dois, norm, parse_doi, set_owner_doi
 
 
 def doi_of(conn, sha):
@@ -159,3 +159,66 @@ def test_cli_crossref_offline_still_learns(lib, source_paths, monkeypatch, capsy
     assert cli.main(["crossref", "--offline"]) == 0
     out = capsys.readouterr().out
     assert "Random Forest - Lep Breiman" in out and RF in out and "1 DOI learned" in out
+
+
+# --- the owner: meta --doi --------------------------------------------------------
+
+@pytest.fixture
+def ingested(v4, source_paths):
+    sha, _ = _put(source_paths.articles_dir, _make_pdf([f"doi:{DOI} " + _words("alpha", 500)]))
+    _ingest(v4, source_paths)
+    return sha
+
+
+def test_owner_doi_set_none_and_reset(v4, ingested):
+    sha = ingested
+    assert doi_source(v4, sha) == "page 1"
+    r = set_owner_doi(v4, sha, "https://doi.org/10.1023/A:1010933404324")
+    assert (r.doi, doi_of(v4, sha), doi_source(v4, sha)) == (RF, RF, "set by you")
+    assert set_owner_doi(v4, sha, "none").doi is None and doi_of(v4, sha) is None
+    assert doi_rows(v4)[sha] == (None, "owner") and doi_source(v4, sha) == "set by you"
+    set_owner_doi(v4, sha, "reset")
+    assert doi_of(v4, sha) == DOI and sha not in doi_rows(v4) and doi_source(v4, sha) == "page 1"
+
+
+@pytest.mark.parametrize("value", ["10.1234/AbC", "doi:10.1234/AbC", "DOI: 10.1234/AbC.", "http://dx.doi.org/10.1234/AbC"])
+def test_parse_doi_accepts_pasted_forms(value):
+    assert parse_doi(value) == "10.1234/abc"
+
+
+@pytest.mark.parametrize("value", ["not a doi", "10.1/x", "10.1234/abc and more", ""])
+def test_parse_doi_refuses_junk(value):
+    with pytest.raises(ValueError):
+        parse_doi(value)
+
+
+def test_owner_doi_warns_about_another_holder(v4, source_paths, ingested):
+    b, _ = _put(source_paths.articles_dir, _make_pdf([_words("beta", 500)]))
+    _ingest(v4, source_paths)
+    assert set_owner_doi(v4, b, DOI.upper()).others == [ingested]
+    assert doi_of(v4, b) == DOI.lower()                               # written anyway: a second copy?
+
+
+def test_owner_doi_makes_an_articles_folder_book_an_article_but_none_never_makes_a_book(v4, source_paths, monkeypatch):
+    monkeypatch.setattr("studyapp.ingest.identity.BOOK_MIN_PAGES", 2)
+    sha, _ = _put(source_paths.articles_dir, _make_pdf([_words("one", 300), _words("two", 300)]))
+    _ingest(v4, source_paths)
+    assert kind_of(v4, sha) == "book"
+    assert set_owner_doi(v4, sha, "10.1234/x").made_article and kind_of(v4, sha) == "article"
+    assert not set_owner_doi(v4, sha, "none").made_article and kind_of(v4, sha) == "article"
+    _ingest(v4, source_paths, force=True)
+    assert kind_of(v4, sha) == "article"                              # none never makes it a book
+    v4.execute("INSERT INTO documents(doc_id, kind, title, source_path, text_status, text_source, ingested_at) "
+               "VALUES (?, 'book', 'A book', 'books/b.pdf', 'ok', 'pdf', 'now')", ("k" * 64,))
+    assert not set_owner_doi(v4, "k" * 64, "10.1234/book").made_article and kind_of(v4, "k" * 64) == "book"
+
+
+def test_cli_meta_doi(v4, source_paths, ingested, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    assert cli.main(["meta", ingested[:12], "--doi", "10.1234/x"]) == 0
+    assert "doi: 10.1234/x (set by you)" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="not a DOI"):
+        cli.main(["meta", ingested[:12], "--doi", "junk"])
+    assert doi_of(v4, ingested) == "10.1234/x"                        # nothing written
+    assert cli.main(["meta", ingested[:12], "--doi", "none"]) == 0
+    assert "doi: none (set by you)" in capsys.readouterr().out
