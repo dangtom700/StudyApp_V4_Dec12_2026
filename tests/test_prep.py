@@ -199,3 +199,19 @@ def test_sweep_reports_library_duplicates(v4, source_paths, library):
     assert sorted([groups["text-hash"].keeper, *groups["text-hash"].others]) == sorted([library["b"], sha_copy])
     assert sorted([groups["doi"].keeper, *groups["doi"].others]) == sorted([library["a"], sha_doi])
     assert v4.execute("SELECT count(*) FROM documents").fetchone()[0] == 4      # nothing removed
+
+
+def test_dedupe_ignores_doi_case(v4, source_paths, library):
+    """Kluwer prints 10.1023/A:..., a learned DOI is lowercase: the same paper."""
+    folder = library["folder"]
+    (folder / "shouty doi.pdf").write_bytes(_make_pdf([f"doi:{DOI.upper()} " + _words("loud", 500)]))
+    assert _decisions(dedupe(v4, folder, "articles")) == {"shouty doi.pdf": ("doi", library["a"])}
+
+
+def test_sweep_groups_dois_differing_in_case(v4, source_paths, library):
+    from studyapp.prep.dedupe import sweep
+
+    sha, _ = _put(library["folder"], _make_pdf([f"doi:{DOI.upper()} " + _words("loud", 500)]))
+    ingest_pdfs(v4, source_paths, [library["folder"]], "articles", jobs=1)
+    groups = {g.tier: g for g in sweep(v4)}
+    assert sorted([groups["doi"].keeper, *groups["doi"].others]) == sorted([library["a"], sha])

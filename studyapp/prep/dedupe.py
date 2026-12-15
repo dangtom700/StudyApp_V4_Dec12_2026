@@ -110,7 +110,7 @@ def _match(conn: sqlite3.Connection, inc: Incoming, threshold: float) -> tuple[s
     if row and not _other_doi(conn, inc, row[0]):
         return row[0], "filename", 1.0
     if inc.doi:
-        row = one("SELECT doc_id FROM documents WHERE doi = ? ORDER BY doc_id", inc.doi)
+        row = one("SELECT doc_id FROM documents WHERE lower(doi) = lower(?) ORDER BY doc_id", inc.doi)
         if row:
             return row[0], "doi", 1.0
     if inc.canon_sha:
@@ -168,8 +168,8 @@ def sweep(conn: sqlite3.Connection) -> list[SweepGroup]:
     for tier, sql in (
         ("text-hash", "SELECT canon_sha, group_concat(doc_id) FROM doc_fingerprints "
                       "WHERE canon_sha IS NOT NULL GROUP BY canon_sha HAVING count(*) > 1"),
-        ("doi", "SELECT doi, group_concat(doc_id) FROM documents WHERE doi IS NOT NULL "
-                "GROUP BY doi HAVING count(*) > 1"),
+        ("doi", "SELECT lower(doi), group_concat(doc_id) FROM documents WHERE doi IS NOT NULL "
+                "GROUP BY lower(doi) HAVING count(*) > 1"),
     ):
         for key, ids in conn.execute(sql).fetchall():
             members = sorted(ids.split(","), key=keeper_order)
