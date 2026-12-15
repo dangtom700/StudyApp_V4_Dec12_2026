@@ -69,7 +69,7 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 | `define` | mined definitions and Wikipedia leads (~16–25 min when the profiles changed) | yes |
 | `export` | the Obsidian vault | yes |
 | `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
-| `crossref` | look up the papers you cite but lack on Crossref (cached; skipped with `--offline`) | yes |
+| `crossref` | look up the papers you cite but lack on Crossref (cached; not asked with `--offline`), then learn the DOIs of those you downloaded | yes |
 | `reports` | report notes in the vault: coverage, acquisitions, trends and the reading queue, whose ticks it stores (under a minute) | yes |
 | `evalbooks` | fuel-cell book check (seconds) | no |
 | `eval` | article hold-out P@5 / R@10 (minutes) | no |
@@ -206,7 +206,8 @@ studyapp dossier <concept> [--per 15] [--settings 8] [--vault DIR]   a note of q
 ### What to get next
 
 ```
-studyapp crossref [--min 5] [--force] [--offline]   🔒 look up the missing papers on Crossref (asked once, cached)
+studyapp crossref [--min 5] [--force] [--offline]   🔒 look up the missing papers on Crossref (asked once, cached),
+                                                       then learn the DOIs of the ones you downloaded
 studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ranked for buying
 ```
 
@@ -218,6 +219,13 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   is shown. Reads only.
 - **crossref** asks Crossref for 20 DOIs per request, once a second (~3,900 papers: about 3 minutes the first
   time), and caches every answer, so a later run asks only for new DOIs. It sends no personal details.
+- **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
+  print none, Science Advances prints it on the last page, arXiv has none). After the lookup, `crossref`
+  (with `--offline` too) gives a DOI-less article the DOI of a listed paper whose title fills whole lines near
+  the top of its page 1 and whose first author's surname is on that page; it then leaves the list, and
+  `acquisitions.md` lists it under *DOIs learned*. A wrong one: `studyapp meta <hash> --doi none`. Books, and
+  papers Crossref doesn't know, get theirs by hand:
+  `studyapp meta <hash> --doi 10.48550/arxiv.1706.03762` (*Attention Is All You Need*).
 
 ### Concepts
 
@@ -286,7 +294,7 @@ studyapp prompts --import-baseline DIR | --import-list PROMPT FILE   🔒 V2/V3 
 ### Your notes and maintenance
 
 ```
-studyapp meta <doc> [--status unread|reading|read] [--rating 1-5] [--note TEXT]
+studyapp meta <doc> [--status unread|reading|read] [--rating 1-5] [--note TEXT] [--doi DOI|none|reset]
 studyapp stats
 studyapp import-legacy                          🔒 one-off V2/V3 import (done; finds nothing now)
 ```
@@ -296,6 +304,8 @@ studyapp import-legacy                          🔒 one-off V2/V3 import (done;
 These are never rewritten by a rebuild. They are applied when results are read, so they take effect
 without one:
 - reading status, ratings and notes (`meta`);
+- DOIs you set (`meta --doi`: a DOI the PDF doesn't show, kept across re-extraction; `none`: the document has
+  no DOI, which also undoes a wrong match; `reset`: back to page 1's);
 - tag verdicts (`review accept|reject`) and concepts you reject;
 - manual definitions;
 - prompt ticks in the vault;

@@ -35,7 +35,7 @@ set "RUN_FTS=1"        & rem M4 full-text search index
 set "RUN_DEFINE=1"     & rem M2 mined definitions + Wikipedia leads (~25 min when the profiles changed)
 set "RUN_EXPORT=1"     & rem M4 Obsidian vault
 set "RUN_PROMPTS=1"    & rem reading lists for the prompts in the vault (notes\prompts), ~2 min
-set "RUN_CROSSREF=1"   & rem look up the papers you cite but lack on Crossref (cached; asks only new DOIs)
+set "RUN_CROSSREF=1"   & rem look up the papers you cite but lack on Crossref (cached; asks only new DOIs), then learn the DOIs of those you downloaded (offline too)
 set "RUN_REPORTS=1"    & rem report notes in the vault (notes\reports): coverage, acquisitions
 set "RUN_EVALBOOKS=0"  & rem fuel-cell book check (a few seconds)
 set "RUN_EVAL=0"       & rem article hold-out P@5 / R@10 (minutes)
@@ -335,7 +335,7 @@ echo   fts        [%RUN_FTS%]  M4 full-text search index
 echo   define     [%RUN_DEFINE%]  M2 definitions for concept pages, ~25 min when the profiles changed
 echo   export     [%RUN_EXPORT%]  M4 Obsidian vault
 echo   prompts    [%RUN_PROMPTS%]  reading lists for the prompts in the vault, ~2 min
-echo   crossref   [%RUN_CROSSREF%]  Crossref records of the papers you cite but lack (online, cached)
+echo   crossref   [%RUN_CROSSREF%]  Crossref records of the papers you cite but lack (online, cached); learns DOIs of downloads
 echo   reports    [%RUN_REPORTS%]  report notes in the vault: coverage, acquisitions
 echo   evalbooks  [%RUN_EVALBOOKS%]  fuel-cell book check
 echo   eval       [%RUN_EVAL%]  article hold-out P@5 / R@10, minutes

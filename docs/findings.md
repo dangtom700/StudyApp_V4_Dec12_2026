@@ -53,6 +53,20 @@ and the tests.
   DataCite, not Crossref) or DOIs cut at a line break by citation extraction (`10.1007/978-3`, `10.1002/978111`:
   book DOIs ending in an ISBN). The cut ones are an `enrich` extraction issue, not fixed yet; the acquisition list
   shows them with their citing reference's text.
+- **The most-cited papers are the least likely to print a DOI** (2026-12-14): of the papers the owner downloaded
+  from the acquisition list, those with a page-1 DOI left it (*Deep learning*, XGBoost, LIME) and four stayed:
+  Kluwer papers of 1997–2001 (*Random Forests*, *Differential Evolution*) print no DOI at all (assigned later),
+  Science Advances prints it on the last pages, arXiv PDFs have none (and Crossref doesn't know arXiv DOIs).
+  125 articles had no DOI. A document can also cite its own DOI when it prints it late: *Plastics* counted
+  itself among its 37 citers.
+- **Title matching needs whole lines** (2026-12-14, 125 DOI-less articles against the cached Crossref records):
+  "the title appears in page 1" matched 13, 10 of them wrong (the book *Model predictive control* inside paper
+  titles); "the title fills 1–4 whole lines near the top, and the first author is on the page" matched exactly
+  the 3 right ones. On books the same rule over the first 8 pages matched mostly wrong records (Zadeh's *Fuzzy
+  sets* in two fuzzy-logic books), so books get DOIs by hand. Normalize accents too: `[a-z0-9]` splits
+  *Wächter* into `w chter`.
+- **DOI case varies**: page-1 DOIs are stored as printed (Kluwer `10.1023/A:…`; 16 mixed-case in the library),
+  learned ones lowercase. Compare `lower(doi)` everywhere (dedupe's DOI tier and `sweep` didn't before v18).
 
 ## Vocabulary and definitions
 

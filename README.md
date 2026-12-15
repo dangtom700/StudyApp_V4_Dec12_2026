@@ -184,6 +184,7 @@ frozen output of the previous version's tokenizer, which the new one must match 
 | What has been done on a topic, as quotes to cite | `studyapp dossier MPC` → `notes/dossiers/` |
 | Anki flashcards | `studyapp flashcards`, then *File → Import* `data/anki.txt` in Anki |
 | Rate or mark a document | `studyapp meta <hash> --status read --rating 5` |
+| Give a document the DOI its PDF doesn't show | `studyapp meta <hash> --doi 10.xxxx/...` |
 | Check doubtful tags | `studyapp review` · `studyapp review reject <hash> <concept>` |
 | Rebuild the vault | `studyapp export --related 10` |
 | Corpus counts | `studyapp stats` |
