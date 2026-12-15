@@ -871,11 +871,13 @@ def cmd_crossref(args) -> int:
 def cmd_acquisitions(args) -> int:
     import csv
 
+    from studyapp.corpus.doi_match import doi_records
     from studyapp.use.acquisitions import acquisitions
 
     conn = db.connect_readonly(load_paths().db)
     try:
         items = acquisitions(conn, args.min, None if args.csv else args.top)
+        learned = sum(1 for r in doi_records(conn) if r.source == "crossref-title")
     finally:
         conn.close()
     if args.csv:
@@ -909,6 +911,8 @@ def cmd_acquisitions(args) -> int:
             print("        " + " · ".join(notes))
     if not any(a.title for a in items):
         print("\n(no Crossref titles yet: `studyapp crossref` looks them up)")
+    if learned:
+        print(f"\n{learned:,} DOI{'' if learned == 1 else 's'} learned from Crossref titles (listed in the report)")
     return 0
 
 

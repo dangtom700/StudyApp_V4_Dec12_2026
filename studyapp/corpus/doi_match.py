@@ -195,3 +195,23 @@ def doi_source(conn: sqlite3.Connection, doc_id: str) -> str:
     if not doi:
         return ""
     return "learned from Crossref title" if row and row[0] == doi.lower() else "page 1"
+
+
+# --- what the acquisitions report lists ----------------------------------------------
+
+@dataclass
+class DoiRecord:
+    doc_id: str
+    doi: str | None
+    source: str                       # crossref-title | owner
+    evidence: str | None              # crossref-title: the Crossref title matched
+    at: str
+
+
+def doi_records(conn: sqlite3.Connection) -> list[DoiRecord]:
+    """Every doc_doi row, newest first; [] on a database from before v18."""
+    try:
+        return [DoiRecord(*r) for r in conn.execute(
+            "SELECT doc_id, doi, source, evidence, at FROM doc_doi ORDER BY at DESC, doc_id")]
+    except sqlite3.OperationalError:
+        return []

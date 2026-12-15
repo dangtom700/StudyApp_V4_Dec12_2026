@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+import sqlite3
 import urllib.error
 import urllib.parse
 
@@ -10,6 +11,7 @@ import pytest
 
 from studyapp import cli
 from studyapp.corpus import crossref
+from studyapp.corpus.doi_match import doi_records, doi_rows, learn_dois, set_owner_doi
 from studyapp.use.acquisitions import acquisitions
 from studyapp.use.export_reports import export_reports
 
@@ -218,3 +220,57 @@ def test_report_note_lists_acquisitions_with_links_to_doi(library, tmp_path):
     assert " · LeCun, Bengio et al. · " in text                         # family names: no "LeCun, Yann, Bengio"
     assert "[Pem fuel cell](../concepts/" in text
     assert "acquisitions.md" in (tmp_path / "notes" / "reports" / "INDEX.md").read_text(encoding="utf-8")
+
+
+# --- DOIs learned and set (corpus/doi_match.py) -------------------------------------
+
+LEARNER = "l" * 64          # the owner downloaded EDGEPAPER: its PDF shows no DOI
+
+
+@pytest.fixture
+def downloaded(library):
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) "
+                    "VALUES (?, 1, 'Froth flotation of fine particles', 'journal-article', '[\"Smith, Jane\"]', 'now')",
+                    (EDGEPAPER,))
+    _doc(library, LEARNER, "article", "Froth flotation downloaded")
+    library.execute("INSERT INTO pages(doc_id, page_no, text) VALUES (?, 1, ?)",
+                    (LEARNER, "Minerals Engineering 1999\nFroth flotation of\nfine particles\nJ. Smith"))
+    library.commit()
+    return library
+
+
+def test_a_learned_doi_leaves_the_list_and_is_listed_as_learned(downloaded, tmp_path):
+    assert EDGEPAPER in {a.doi for a in acquisitions(downloaded, min_citers=3)}
+    learn_dois(downloaded)
+    assert EDGEPAPER not in {a.doi for a in acquisitions(downloaded, min_citers=3)}
+    export_reports(downloaded, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "1 DOI learned from Crossref titles" in text                 # header line
+    assert "## DOIs learned" in text and "https://doi.org/10.1/edge" in text
+    assert "Froth flotation downloaded" in text and "Froth flotation of fine particles" in text
+    assert "--doi none" in text                                         # how to undo
+    assert "DOIs you set" not in text
+
+
+def test_owner_dois_are_listed_apart(downloaded, tmp_path):
+    set_owner_doi(downloaded, "d0" * 32, "10.1234/mine")
+    export_reports(downloaded, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "### DOIs you set" in text and "https://doi.org/10.1234/mine" in text
+
+
+def test_no_section_without_records(library, tmp_path):
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    assert "DOIs learned" not in (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+
+
+def test_cli_acquisitions_counts_learned_dois(downloaded, source_paths, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    learn_dois(downloaded)
+    assert cli.main(["acquisitions", "--min", "3"]) == 0
+    assert "1 DOI learned from Crossref titles" in capsys.readouterr().out
+
+
+def test_doi_records_on_a_v17_db_is_empty(tmp_path):
+    conn = sqlite3.connect(tmp_path / "old.db")                         # no doc_doi table
+    assert doi_records(conn) == [] and doi_rows(conn) == {}
