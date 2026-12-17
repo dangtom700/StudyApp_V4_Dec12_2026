@@ -44,8 +44,9 @@ command that takes a document accepts that hash, a unique prefix of it, or a DOI
 2. Run the whole pipeline (`scripts\run_pipeline.bat`) or just `studyapp add articles` / `studyapp add books`.
 3. Open `notes/` in Obsidian.
 
-`add` runs, in order: **dedupe** (incoming files already in the library are deleted, their names recorded
-first) → **compress** (Ghostscript, verified, never twice) → **hash** (rename to `<sha256>.pdf`) →
+`add` runs, in order: **retractions** (retracted papers already in the library are removed, and retracted
+incoming files deleted: see [below](#library-intake)) → **dedupe** (incoming files already in the library are
+deleted, their names recorded first) → **compress** (Ghostscript, verified, never twice) → **hash** (rename to `<sha256>.pdf`) →
 **ingest** (text page by page) → **enrich** (article metadata and cited DOIs) → **vectors** (TF-IDF index).
 Each step also runs on its own. `--dry-run` shows what would happen and changes nothing.
 
@@ -103,7 +104,8 @@ Run `studyapp <command> --help` for every option. Commands marked 🔒 take the 
 ### Library intake
 
 ```
-studyapp add articles|books [--dry-run] [--jobs N] [--preset ebook]   🔒 dedupe → compress → hash → ingest → enrich → vectors
+studyapp add articles|books [--dry-run] [--offline] [--jobs N] [--preset ebook]   🔒 retractions → dedupe → compress → hash → ingest → enrich → vectors
+studyapp retracted [articles|books] [--dry-run] [--offline] [--force]  🔒 remove retracted papers from the library, delete retracted downloads
 studyapp dedupe articles|books [--dry-run] [--threshold 0.95]          🔒 delete incoming files already in the library
 studyapp compress articles|books [--dry-run] [--library] [--preset P] [--limit N]   🔒 Ghostscript, in place
 studyapp hash articles|books [--dry-run]                               🔒 rename incoming files to <sha256>.pdf
@@ -113,6 +115,18 @@ studyapp titles [--dry-run] [--force]                                  🔒 titl
 studyapp sweep                                                         🔒 report library duplicates (changes nothing)
 ```
 
+- **retractions** (`add`'s first step, or `retracted` alone) keeps retracted papers and retraction notices out
+  of the library, so nothing downstream (vocabulary, definitions, tags, recommendations, the vault) learns from
+  them. A paper counts as retracted when its download name or title starts with `RETRACTED`, `WITHDRAWN` or
+  `Retraction notice`, when page 1 opens with such a heading or carries the `RETRACTED` watermark, or when
+  Crossref lists a retraction, withdrawal or removal for its DOI (from the publisher or Retraction Watch;
+  errata and expressions of concern don't count). Crossref's flag is acted on only when the document's title
+  agrees with Crossref's title for that DOI; otherwise it is printed as *title disagrees* and left alone.
+  Library documents found retracted are **removed**: their PDF is deleted, their rows go, and their names and
+  bytes are recorded in `retractions`, so a re-download is deleted at the door even offline. Each DOI is asked
+  once (the first run asks about every library DOI: ~10 minutes), and asked again after 90 days, 2,000 a run,
+  to catch later retractions. `--offline` asks nothing; `--force` asks about every DOI again. `retracted` also
+  rebuilds the vectors when it removed something.
 - **dedupe** compares each incoming file with the whole library in tiers: SHA-256 → file name → DOI →
   text hash → fuzzy text match. A file-name or fuzzy match is overruled when the two DOIs differ.
 - **compress** never compresses a file twice (a ledger is kept in the DB). `--library` also compresses
@@ -218,7 +232,9 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   Titles, venues, years and authors come from `crossref`; before it has run, the text of a citing reference
   is shown. Reads only.
 - **crossref** asks Crossref for 20 DOIs per request, once a second (~3,900 papers: about 3 minutes the first
-  time), and caches every answer, so a later run asks only for new DOIs. It sends no personal details.
+  time), and caches every answer, so a later run asks only for new DOIs. It sends no personal details. It also
+  records whether each paper was retracted; **acquisitions** (and the dossier's *works they cite most*) leave
+  retracted papers out and say how many.
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
   print none, Science Advances prints it on the last page, arXiv has none). After the lookup, `crossref`
   (with `--offline` too) gives a DOI-less article the DOI of a listed paper whose title fills whole lines near
@@ -310,6 +326,7 @@ without one:
 - manual definitions;
 - prompt ticks in the vault;
 - reading queue ticks (concepts you know or skip);
+- the record of retracted files kept out (`retractions`): what refuses a re-download;
 - text you write in vault notes below the marker.
 
 The database is also the only copy of 44 book texts whose PDFs no longer exist. **Back it up**

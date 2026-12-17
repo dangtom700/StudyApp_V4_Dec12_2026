@@ -169,7 +169,8 @@ frozen output of the previous version's tokenizer, which the new one must match 
 
 | Task | Command |
 |---|---|
-| Add new downloads | `studyapp add articles` · `studyapp add books` (or the pipeline script) |
+| Add new downloads | `studyapp add articles` · `studyapp add books` (or the pipeline script); retracted papers are kept out |
+| Keep retracted papers out of the library | `studyapp retracted --dry-run`, then `studyapp retracted` (also `add`'s first step) |
 | Find exact words or a phrase | `studyapp search "cathode flooding" --kind book` |
 | Rank the library against a long prompt | `studyapp query my_prompt.txt --top 20` |
 | Look up a concept | `studyapp concept PEMFC` |

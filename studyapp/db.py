@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -452,9 +452,39 @@ CREATE TABLE doc_doi (
 );
 """
 
+# v19: retracted papers kept out of the library (prep/retraction.py). retraction_checks
+# caches Crossref's answer per DOI (library, incoming and cited DOIs). retractions
+# records what was kept out (an incoming file refused, or a library document removed),
+# so a re-download of the same name, bytes or DOI is refused even offline. No FK: the
+# document is gone, and its doc_id is never reused.
+SCHEMA_V19 = """
+CREATE TABLE retraction_checks (
+    doi        TEXT PRIMARY KEY,       -- lowercase
+    retracted  INTEGER NOT NULL,       -- 1: an update of type retraction | withdrawal | removal
+    type       TEXT,                   -- that update's type
+    notice_doi TEXT,                   -- the notice's DOI (may be the DOI itself, as Elsevier does)
+    source     TEXT,                   -- publisher | retraction-watch
+    title      TEXT,                   -- Crossref's title: a library document is removed only when its own agrees
+    checked_at TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE retractions (
+    at      TEXT NOT NULL,
+    doc_id  TEXT,                      -- sha256 of the file (the library doc_id when removed from it)
+    name    TEXT,                      -- a download name
+    doi     TEXT,                      -- lowercase
+    corpus  TEXT NOT NULL CHECK (corpus IN ('articles', 'books')),
+    reason  TEXT NOT NULL,             -- name | title | stamp | crossref | known
+    action  TEXT NOT NULL              -- refused (incoming file deleted) | removed (from the library)
+);
+CREATE INDEX retractions_doi ON retractions(doi);
+CREATE INDEX retractions_name ON retractions(name);
+CREATE INDEX retractions_doc ON retractions(doc_id);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18]
+                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

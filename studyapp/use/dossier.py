@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
+from studyapp.corpus import crossref
 from studyapp.use.display import display_title
 from studyapp.use.export_obsidian import FOLDER, _allocate, _escape, _load_concepts, _load_docs, safe_name
 from studyapp.use.export_reports import ReportResult, _put
@@ -201,7 +202,8 @@ def dossier(conn: sqlite3.Connection, concept_id: int, *, per: int = PER_SETTING
             if ref and doi not in refs:
                 refs[doi] = ref
     has_crossref = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'crossref_works'").fetchone()
-    for doi in sorted(counts, key=lambda d: (-counts[d], d))[:cited]:
+    gone = crossref.retracted_dois(conn)              # retracted works: not recommended reading
+    for doi in sorted((d for d in counts if d not in gone), key=lambda d: (-counts[d], d))[:cited]:
         held = conn.execute("SELECT doc_id, title FROM documents WHERE lower(doi) = ?", (doi,)).fetchone()
         if held:
             out.cited.append(Cited(doi, display_title(held[1], held[0]), counts[doi], held[0]))

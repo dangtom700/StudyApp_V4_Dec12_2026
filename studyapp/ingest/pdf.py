@@ -69,6 +69,7 @@ class IngestResult:
     failed: list[tuple[str, str]] = field(default_factory=list)      # (doc_id, error)
     hash_mismatch: list[str] = field(default_factory=list)          # stem != sha256(bytes)
     not_hash_named: list[str] = field(default_factory=list)
+    refused_retracted: int = 0                                      # in `retractions`: never ingested
 
 
 def clean_page(text: str) -> str:
@@ -321,8 +322,15 @@ def ingest_pdfs(
             "FROM documents WHERE text_source = 'pdf'"
         )
     }
+    # A file kept out as retracted (prep/retraction.py) whose PDF is still here, e.g.
+    # a book on a drive that was out when it was removed: never ingested again.
+    refused = ({d for (d,) in conn.execute("SELECT doc_id FROM retractions WHERE doc_id IS NOT NULL")}
+               if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'retractions'").fetchone() else set())
     todo = []
     for f in files:
+        if f.stem.lower() in refused:
+            result.refused_retracted += 1
+            continue
         row = existing.get(f.stem.lower())
         if row and not (row[0] or "").startswith(logical_prefix):
             result.in_other_corpus += 1

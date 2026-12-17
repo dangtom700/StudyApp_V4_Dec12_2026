@@ -98,8 +98,15 @@ class _Titles:
         return next((self.full[(kind, k)] for k in short if (kind, k) in self.full), None)
 
 
+def retracted_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
+    """The missing papers left off the list because they were retracted (prep/retraction.py)."""
+    gone = crossref.retracted_dois(conn)
+    return [m for m in missing(conn, min_citers, None) if m.doi in gone]
+
+
 def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None = None) -> list[Acquisition]:
-    wanted = missing(conn, min_citers, None)
+    gone = crossref.retracted_dois(conn)          # retracted: never worth fetching
+    wanted = [m for m in missing(conn, min_citers, None) if m.doi not in gone]
     if not wanted:
         return []
     cov = {c.concept_id: c for c in coverage(conn)}

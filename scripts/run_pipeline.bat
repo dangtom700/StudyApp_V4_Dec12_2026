@@ -25,7 +25,7 @@ rem The repo root, before `shift` moves %0 away from the script.
 set "REPO=%~dp0.."
 
 rem ---- stage defaults: 1 = run, 0 = skip -------------------------------------
-set "RUN_ARTICLES=1"   & rem add articles: new downloads in ..\articles - dedupe, compress, hash, ingest, enrich, vectors
+set "RUN_ARTICLES=1"   & rem add articles: retracted papers out of the library, then new downloads in ..\articles - retractions, dedupe, compress, hash, ingest, enrich, vectors
 set "RUN_BOOKS=1"      & rem add books: the same for ..\books (skipped with a warning if the book drive is missing)
 set "RUN_VOCAB=1"      & rem M1 concepts from article keywords
 set "RUN_PROFILES=1"   & rem M2 concept profiles + Wikipedia concepts (~3 min; what tag needs)
@@ -45,7 +45,7 @@ set "RUN_STATS=1"      & rem corpus counts at the end
 rem ---- options ---------------------------------------------------------------
 set "ENV=StudyAppV4"   & rem conda environment
 set "JOBS=10"          & rem worker processes for add, define, tag, eval (12 logical cores here)
-set "OFFLINE=0"        & rem 1: define asks Wikipedia nothing (cached pages still used), crossref asks nothing
+set "OFFLINE=0"        & rem 1: define asks Wikipedia nothing (cached pages still used), crossref and add's retraction check ask Crossref nothing
 set "EXPORT_OUT="      & rem empty: <STUDYAPP_ROOT>\notes
 set "EXPORT_ARTICLES=1"& rem 0: export books and concepts only
 set "EXPORT_RELATED=25" & rem N recommended documents per note (read from the related stage: seconds)
@@ -188,6 +188,7 @@ rem ---- stages ----------------------------------------------------------------
 :stage_articles
 set "CMD=add articles --jobs %JOBS%"
 if "%DRY_RUN%"=="1" set "CMD=!CMD! --dry-run"
+if "%OFFLINE%"=="1" set "CMD=!CMD! --offline"
 call :run "add articles"
 exit /b !errorlevel!
 
@@ -199,6 +200,7 @@ if not exist "!ARCHIVE!\" (
 )
 set "CMD=add books --jobs %JOBS%"
 if "%DRY_RUN%"=="1" set "CMD=!CMD! --dry-run"
+if "%OFFLINE%"=="1" set "CMD=!CMD! --offline"
 call :run "add books"
 exit /b !errorlevel!
 
@@ -348,7 +350,7 @@ echo.
 echo Options:
 echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, profiles, tag, related, fts, define, crossref
 echo   --dry-run          run only the add stages, as a dry run: list what would happen, change nothing
-echo   --offline          define asks Wikipedia nothing, crossref asks Crossref nothing
+echo   --offline          define asks Wikipedia nothing; crossref and add's retraction check ask Crossref nothing
 echo   --jobs N           worker processes, default %JOBS%
 echo   --out DIR          export to DIR instead of STUDYAPP_ROOT\notes
 echo   --no-articles      export books and concepts only

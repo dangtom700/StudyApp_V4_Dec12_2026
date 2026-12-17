@@ -22,7 +22,7 @@ def kind_of(conn, sha):
 # --- the table, the precedence, ingest --------------------------------------------
 
 def test_schema_v18_has_doc_doi(v4):
-    assert v4.execute("PRAGMA user_version").fetchone()[0] == 18
+    assert v4.execute("PRAGMA user_version").fetchone()[0] >= 18
     v4.execute("INSERT INTO doc_doi VALUES ('x', NULL, 'owner', NULL, 'now')")
     with pytest.raises(sqlite3.IntegrityError):
         v4.execute("INSERT INTO doc_doi VALUES ('y', NULL, 'crossref-title', NULL, 'now')")

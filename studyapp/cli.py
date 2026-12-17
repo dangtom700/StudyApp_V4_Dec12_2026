@@ -1,7 +1,8 @@
 """`studyapp` console script.
 
     studyapp add articles|books        new downloads end to end:
-        dedupe -> compress -> hash -> ingest -> enrich -> vectors   (each also runs alone)
+        retracted -> dedupe -> compress -> hash -> ingest -> enrich -> vectors   (each also runs alone)
+    studyapp retracted         remove retracted papers from the library; delete retracted downloads
     studyapp ingest articles   extract ../articles/*.pdf page by page
     studyapp ingest books      extract book PDFs (books/, then BOOK_ARCHIVE_DIR) page by page
     studyapp vectors           tokenize new/changed documents, rebuild the TF-IDF index
@@ -56,6 +57,8 @@ def _ingest_pdfs(conn, paths, args, corpus: str, folders: list) -> None:
               f"(changed after renaming), e.g. {r.hash_mismatch[0]}")
     if r.not_hash_named:
         print(f"{len(r.not_hash_named):,} PDF(s) not named <sha256>.pdf were skipped, e.g. {r.not_hash_named[0]}")
+    if r.refused_retracted:
+        print(f"{r.refused_retracted:,} PDF(s) kept out as retracted were skipped (their file could not be deleted)")
 
 
 def _ingest_articles(conn, paths, args) -> None:
@@ -856,6 +859,16 @@ def cmd_crossref(args) -> int:
                   + (f", {r.failed:,} in requests that failed (tried again next run)" if r.failed else "")
                   + (f", {r.skipped} skipped (a comma in the DOI)" if r.skipped else "")
                   + f"; {len(dois) - r.asked - r.skipped:,} already cached")
+            # Records cached before retraction checks existed (v19): asked once, for just that.
+            checked = crossref.checks(conn, dois)
+            unchecked = [d for d in dois if d.lower() not in checked]
+            if unchecked:
+                c = crossref.check_retractions(conn, unchecked, crossref.client())
+                print(f"retraction status of {c.asked:,} cached paper(s) asked ({c.requests} requests)"
+                      + (f", {c.failed:,} failed (tried again next run)" if c.failed else ""))
+            gone = len(crossref.retracted_dois(conn) & set(dois))
+            if gone:
+                print(f"{gone:,} of them retracted: left off the acquisition list")
         # Downloaded papers whose PDF shows no DOI on page 1: matched to the cached records.
         m = learn_dois(conn)
         ambiguous = [(d, conn.execute("SELECT title FROM documents WHERE doc_id = ?", (d,)).fetchone()[0])
@@ -876,14 +889,17 @@ def cmd_acquisitions(args) -> int:
     import csv
 
     from studyapp.corpus.doi_match import doi_records
-    from studyapp.use.acquisitions import acquisitions
+    from studyapp.use.acquisitions import acquisitions, retracted_missing
 
     conn = db.connect_readonly(load_paths().db)
     try:
         items = acquisitions(conn, args.min, None if args.csv else args.top)
         learned = sum(1 for r in doi_records(conn) if r.source == "crossref-title")
+        retracted = len(retracted_missing(conn, args.min))
     finally:
         conn.close()
+    if retracted:
+        print(f"({retracted:,} retracted paper{'' if retracted == 1 else 's'} left off the list)")
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
@@ -1077,6 +1093,52 @@ def _incoming_folder(paths, corpus: str):
     return paths.articles_dir if corpus == "articles" else paths.books_dir
 
 
+def _run_retractions(conn, paths, args) -> int:
+    """Remove the library's retracted documents, then delete retracted new downloads.
+    Returns how many documents left the library."""
+    from studyapp.corpus import crossref
+    from studyapp.prep.retraction import purge_library, screen_incoming
+
+    offline = getattr(args, "offline", False)
+    api = None if offline else crossref.client()
+    asked = lambda done, total: print(f"\r  Crossref: {done:,}/{total:,} DOIs", end="", flush=True)  # noqa: E731
+    p = purge_library(conn, paths, api, dry_run=args.dry_run, force=getattr(args, "force", False), progress=asked)
+    if p.asked.asked:
+        print()
+    print(f"library: {len(p.removed):,} retracted document(s) "
+          f"{'would be removed' if args.dry_run else 'removed'}"
+          + (f"; Crossref asked about {p.asked.asked:,} DOIs ({p.asked.requests} requests)" if p.asked.asked else "")
+          + (f", {p.asked.failed:,} failed (asked again next run)" if p.asked.failed else "")
+          + ("; offline: Crossref not asked" if offline else ""))
+    for r in p.removed:
+        print(f"  [{r.reason:<8}] {(r.title or r.name or r.doc_id)[:90]}  {r.doc_id[:12]}  {r.action}"
+              + ("  (PDF not found: delete it by hand if it turns up)" if r.file_missing else ""))
+    for doc_id, title, doi, theirs in p.disagree:      # Crossref flags the DOI, but it may not be this paper's
+        print(f"  flagged by Crossref, title disagrees (left alone): {(title or doc_id)[:70]}  {doi}\n"
+              f"      Crossref: {(theirs or '')[:90]}")
+    s = screen_incoming(conn, _incoming_folder(paths, args.corpus), args.corpus, api, dry_run=args.dry_run)
+    print(f"new downloads: {s.screened:,} screened, {len(s.refused):,} retracted "
+          f"{'would be deleted' if args.dry_run else 'deleted'}")
+    for r in s.refused:
+        print(f"  [{r.reason:<8}] {(r.name or '')[:90]}  {r.action}")
+    for name, doi, theirs in s.disagree:
+        print(f"  flagged by Crossref, title disagrees (kept): {name[:70]}  {doi}\n      Crossref: {(theirs or '')[:90]}")
+    return 0 if args.dry_run else len(p.removed)
+
+
+def cmd_retracted(args) -> int:
+    paths = load_paths()
+    conn = db.connect(paths.db)
+    try:
+        removed = _run_retractions(conn, paths, args)
+    finally:
+        conn.close()
+    if removed:     # the TF-IDF index holds their rows until rebuilt; `add` does this as its last step
+        print("rebuilding the vectors without them")
+        return cmd_vectors(argparse.Namespace(jobs=args.jobs, force=False))
+    return 0
+
+
 def _human(n: int) -> str:
     for unit, scale in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3)):
         if n >= scale:
@@ -1184,17 +1246,18 @@ def cmd_hash(args) -> int:
 
 
 def cmd_add(args) -> int:
-    """New downloads, end to end: dedupe -> compress -> hash -> ingest -> enrich -> vectors."""
+    """New downloads, end to end: retractions -> dedupe -> compress -> hash -> ingest -> enrich -> vectors."""
     paths = load_paths()
     conn = db.connect(paths.db)
     try:
-        print("[1/6] dedupe");   _run_dedupe(conn, paths, args)
-        print("[2/6] compress"); _run_compress(conn, paths, args)
-        print("[3/6] hash");     _run_hash(conn, paths, args)
+        print("[1/7] retractions"); _run_retractions(conn, paths, args)
+        print("[2/7] dedupe");      _run_dedupe(conn, paths, args)
+        print("[3/7] compress");    _run_compress(conn, paths, args)
+        print("[4/7] hash");        _run_hash(conn, paths, args)
         if args.dry_run:
-            print("--dry-run: stopping before ingest; nothing was changed")
+            print("--dry-run: stopping before ingest; nothing was changed (Crossref answers are cached)")
             return 0
-        print("[4/6] ingest")
+        print("[5/7] ingest")
         args.force, args.limit, args.batch = False, None, 8
         (_ingest_articles if args.corpus == "articles" else _ingest_books)(conn, paths, args)
         if args.corpus == "articles":
@@ -1203,11 +1266,11 @@ def cmd_add(args) -> int:
             if r.completed or r.disagree or r.no_metadata:
                 print(f"  full titles from PDF metadata: {len(r.completed):,} "
                       f"({r.no_metadata + len(r.disagree):,} keep their download name)")
-        print("[5/6] enrich")
+        print("[6/7] enrich")
         _run_enrich(conn, args)
     finally:
         conn.close()
-    print("[6/6] vectors")
+    print("[7/7] vectors")
     return cmd_vectors(argparse.Namespace(jobs=args.jobs, force=False))
 
 
@@ -1263,7 +1326,7 @@ def cmd_stats(args) -> int:
 LOCKED_COMMANDS = frozenset({
     "add", "dedupe", "compress", "hash", "ingest", "enrich", "vectors", "titles", "sweep",
     "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "prompts", "reports", "crossref",
-    "import-legacy",
+    "import-legacy", "retracted",
 })
 
 
@@ -1498,12 +1561,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_hash)
 
-    p = sub.add_parser("add", help="new downloads end to end: dedupe, compress, hash, ingest, enrich, vectors")
+    p = sub.add_parser("add", help="new downloads end to end: retractions, dedupe, compress, hash, ingest, enrich, vectors")
     p.add_argument("corpus", choices=["articles", "books"], help=corpus_help)
     p.add_argument("--preset", default="ebook", choices=["screen", "ebook", "printer", "prepress"])
     p.add_argument("--jobs", type=int, default=0, help="worker processes")
     p.add_argument("--dry-run", action="store_true", help="screen, list compression and renames; change nothing")
+    p.add_argument("--offline", action="store_true", help="don't ask Crossref about retractions (cached answers still used)")
     p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("retracted", help="remove retracted papers from the library and delete retracted new downloads")
+    p.add_argument("corpus", nargs="?", default="articles", choices=["articles", "books"],
+                   help="whose new downloads to screen (default: articles); the library check covers both")
+    p.add_argument("--dry-run", action="store_true", help="list what would be removed; change nothing")
+    p.add_argument("--offline", action="store_true", help="don't ask Crossref (cached answers still used)")
+    p.add_argument("--force", action="store_true", help="ask Crossref about every library DOI again, and reread every first page")
+    p.add_argument("--jobs", type=int, default=0, help="worker processes for the vectors rebuild")
+    p.set_defaults(func=cmd_retracted)
 
     p = sub.add_parser("import-legacy", help="copy the compression ledgers and Wikipedia topics from legacy/ into the database")
     p.set_defaults(func=cmd_import_legacy)

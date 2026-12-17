@@ -12,6 +12,12 @@ Every DOI asked is cached in crossref_works, found or not, so it is asked
 once; `force` asks again. A request that never got through caches nothing, so
 its DOIs are tried on the next run. A DOI containing a comma can't go in a
 filter list and is skipped.
+
+Retractions (prep/retraction.py): Crossref lists a retraction, withdrawal or
+removal notice in a work's `updated-by` (the retracted paper; sources: the
+publisher and Retraction Watch) or `update-to` (the notice itself). Every
+record fetched here also fills retraction_checks, and `check_retractions` asks
+for just that (and the title) for DOIs of the library and of incoming files.
 """
 from __future__ import annotations
 
@@ -25,11 +31,20 @@ from studyapp.vocab import wikipedia
 API_URL = "https://api.crossref.org/works"
 BATCH = 20
 MIN_INTERVAL = 1.0          # s between requests: well inside Crossref's public-pool limits
-FIELDS = "DOI,title,container-title,issued,author,type,is-referenced-by-count"
+FIELDS = "DOI,title,container-title,issued,author,type,is-referenced-by-count,updated-by,update-to"
+RETRACTION_FIELDS = "DOI,title,updated-by,update-to"
+RETRACTION_TYPES = frozenset({"retraction", "withdrawal", "removal"})   # not corrections, errata, concerns
 
 
 def client(min_interval: float = MIN_INTERVAL, opener=None) -> wikipedia.Client:
     return wikipedia.Client(min_interval=min_interval, opener=opener, api_url=API_URL)
+
+
+@dataclass
+class Retraction:
+    type: str                   # retraction | withdrawal | removal
+    notice_doi: str | None
+    source: str | None          # publisher | retraction-watch
 
 
 @dataclass
@@ -42,6 +57,19 @@ class Work:
     type: str | None = None
     authors: list[str] = field(default_factory=list)
     cited_by: int | None = None
+    retraction: Retraction | None = None
+
+
+@dataclass
+class Check:
+    """A DOI's cached retraction status (retraction_checks)."""
+    doi: str
+    retracted: bool
+    type: str | None
+    notice_doi: str | None
+    source: str | None
+    title: str | None
+    checked_at: str
 
 
 @dataclass
@@ -64,56 +92,102 @@ def _author(a: dict) -> str | None:
     return a.get("name")
 
 
+def _retraction(item: dict) -> Retraction | None:
+    """The first retraction-type update of the work (`updated-by`: it was retracted)
+    or that the work is (`update-to`: it is the notice). Elsevier lists the paper's own
+    DOI as the notice, other publishers a separate notice DOI."""
+    own = (item.get("DOI") or "").lower() or None
+    for key in ("updated-by", "update-to"):
+        for u in item.get(key) or []:
+            kind = (u.get("type") or "").lower()
+            if kind in RETRACTION_TYPES:
+                notice = (u.get("DOI") or "").lower() or None if key == "updated-by" else own
+                return Retraction(kind, notice, u.get("source"))
+    return None
+
+
 def parse_item(item: dict) -> Work:
     parts = (item.get("issued") or {}).get("date-parts") or [[None]]
     year = parts[0][0] if parts and parts[0] else None
     return Work(item["DOI"].lower(), True, _first(item.get("title")), _first(item.get("container-title")),
                 year if isinstance(year, int) else None, item.get("type"),
-                [n for n in (_author(a) for a in item.get("author") or []) if n], item.get("is-referenced-by-count"))
+                [n for n in (_author(a) for a in item.get("author") or []) if n], item.get("is-referenced-by-count"),
+                _retraction(item))
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _store_checks(conn: sqlite3.Connection, works: list[Work], now: str) -> None:
+    conn.executemany(
+        "INSERT OR REPLACE INTO retraction_checks(doi, retracted, type, notice_doi, source, title, checked_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [(w.doi, int(w.retraction is not None), *((w.retraction.type, w.retraction.notice_doi, w.retraction.source)
+                                                   if w.retraction else (None, None, None)), w.title, now)
+         for w in works])
 
 
 def _store(conn: sqlite3.Connection, works: list[Work]) -> None:
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    now = _now()
     conn.executemany(
         "INSERT OR REPLACE INTO crossref_works(doi, found, title, container, year, type, authors, cited_by, fetched_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [(w.doi, int(w.found), w.title, w.container, w.year, w.type, json.dumps(w.authors, ensure_ascii=False),
           w.cited_by, now) for w in works])
+    _store_checks(conn, works, now)
+    conn.commit()
+
+
+def _store_checks_only(conn: sqlite3.Connection, works: list[Work]) -> None:
+    _store_checks(conn, works, _now())
     conn.commit()
 
 
 def lookup(conn: sqlite3.Connection, dois: list[str], api: wikipedia.Client, *, force: bool = False,
            progress=None) -> LookupResult:
     """Ask Crossref for every DOI in `dois` not cached yet (all of them with `force`)."""
-    result = LookupResult()
     wanted = list(dict.fromkeys(d.lower() for d in dois))
     if not force:
         cached = set(works(conn, wanted))
         wanted = [d for d in wanted if d not in cached]
+    return _run(conn, wanted, api, FIELDS, _store, progress)
+
+
+def check_retractions(conn: sqlite3.Connection, dois: list[str], api: wikipedia.Client,
+                      progress=None) -> LookupResult:
+    """Ask Crossref whether each DOI in `dois` was retracted (all of them: the caller
+    picks which are due) and cache the answers in retraction_checks."""
+    return _run(conn, list(dict.fromkeys(d.lower() for d in dois)), api, RETRACTION_FIELDS,
+                _store_checks_only, progress)
+
+
+def _run(conn, wanted: list[str], api: wikipedia.Client, select: str, store, progress) -> LookupResult:
+    result = LookupResult()
     askable = [d for d in wanted if "," not in d]
     result.skipped = len(wanted) - len(askable)
     for i in range(0, len(askable), BATCH):
         batch = askable[i:i + BATCH]
         before = api.requests
-        rows, failed = _ask(api, batch)
+        rows, failed = _ask(api, batch, select)
         result.requests += api.requests - before
         result.asked += len(batch)
         result.failed += failed
         result.found += sum(1 for w in rows if w.found)
         result.not_found += sum(1 for w in rows if not w.found)
-        _store(conn, rows)
+        store(conn, rows)
         if progress:
             progress(min(i + BATCH, len(askable)), len(askable))
     return result
 
 
-def _ask(api: wikipedia.Client, batch: list[str]) -> tuple[list[Work], int]:
+def _ask(api: wikipedia.Client, batch: list[str], select: str = FIELDS) -> tuple[list[Work], int]:
     """(records to cache, DOIs that failed). When Crossref refuses a request
     (a 4xx: a DOI its filter can't parse), the DOIs are asked one at a time, so
     one bad DOI doesn't hold back the rest of its batch on every run, and a DOI
     refused on its own is cached as not found (review, 2026-12-13). Anything
     else that fails (offline, 5xx) is tried again on the next run."""
-    data = api.get({"filter": ",".join(f"doi:{d}" for d in batch), "rows": str(BATCH), "select": FIELDS})
+    data = api.get({"filter": ",".join(f"doi:{d}" for d in batch), "rows": str(BATCH), "select": select})
     items = (data or {}).get("message", {}).get("items") if isinstance(data, dict) else None
     if items is not None:
         got = {w.doi: w for w in (parse_item(it) for it in items if it.get("DOI"))}
@@ -125,7 +199,7 @@ def _ask(api: wikipedia.Client, batch: list[str]) -> tuple[list[Work], int]:
         return [Work(batch[0], False)], 0
     rows, failed = [], 0
     for d in batch:
-        got_rows, got_failed = _ask(api, [d])
+        got_rows, got_failed = _ask(api, [d], select)
         rows += got_rows
         failed += got_failed
     return rows, failed
@@ -144,4 +218,38 @@ def works(conn: sqlite3.Connection, dois: list[str]) -> dict[str, Work]:
                 "SELECT doi, found, title, container, year, type, authors, cited_by FROM crossref_works "
                 f"WHERE doi IN ({','.join('?' * len(chunk))})", chunk):
             out[doi] = Work(doi, bool(found), title, container, year, type_, json.loads(authors or "[]"), cited_by)
+    return out
+
+
+def _has(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone() is not None
+
+
+def checks(conn: sqlite3.Connection, dois: list[str] | None = None) -> dict[str, Check]:
+    """Cached retraction status of `dois` (lowercase), or of every DOI asked. Empty
+    before the v19 schema (read-only commands may open an older database)."""
+    if not _has(conn, "retraction_checks"):
+        return {}
+    sql = "SELECT doi, retracted, type, notice_doi, source, title, checked_at FROM retraction_checks"
+    if dois is None:
+        return {r[0]: Check(r[0], bool(r[1]), *r[2:]) for r in conn.execute(sql)}
+    out: dict[str, Check] = {}
+    wanted = [d.lower() for d in dois]
+    for i in range(0, len(wanted), 500):
+        chunk = wanted[i:i + 500]
+        for r in conn.execute(f"{sql} WHERE doi IN ({','.join('?' * len(chunk))})", chunk):
+            out[r[0]] = Check(r[0], bool(r[1]), *r[2:])
+    return out
+
+
+def retracted_dois(conn: sqlite3.Connection) -> set[str]:
+    """DOIs known to be retracted: flagged by Crossref, or a cached record whose
+    title carries the publisher's RETRACTED stamp (cached before v19 and not
+    checked yet)."""
+    out: set[str] = set()
+    if _has(conn, "retraction_checks"):
+        out |= {d for (d,) in conn.execute("SELECT doi FROM retraction_checks WHERE retracted = 1")}
+    if _has(conn, "crossref_works"):
+        out |= {d for (d,) in conn.execute(
+            "SELECT doi FROM crossref_works WHERE found = 1 AND (title LIKE 'RETRACTED%' OR title LIKE 'WITHDRAWN%')")}
     return out

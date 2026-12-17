@@ -22,4 +22,7 @@ def corpus_counts(conn: sqlite3.Connection) -> dict[str, int]:
         "book_chunks": q("SELECT count(*) FROM chunks JOIN documents USING(doc_id) WHERE kind = 'book'"),
         "article_chunks": q("SELECT count(*) FROM chunks JOIN documents USING(doc_id) WHERE kind = 'article'"),
         "overlap_v2_v3": q("SELECT count(*) FROM (SELECT doc_id FROM doc_sources GROUP BY doc_id HAVING count(*) = 2)"),
+        # Files kept out as retracted (prep/retraction.py): removed from the library or refused at `add`.
+        "kept_out_retracted": q("SELECT count(DISTINCT doc_id) FROM retractions")
+        if q("SELECT count(*) FROM sqlite_master WHERE name = 'retractions'") else 0,
     }

@@ -65,6 +65,14 @@ and the tests.
   the 3 right ones. On books the same rule over the first 8 pages matched mostly wrong records (Zadeh's *Fuzzy
   sets* in two fuzzy-logic books), so books get DOIs by hand. Normalize accents too: `[a-z0-9]` splits
   *Wächter* into `w chter`.
+- **Retraction notices carry the retracted paper's DOI** (2026-12-17): page-1 extraction takes the first DOI,
+  which in an Elsevier notice is the one in its bracketed citation (`[Renew. Energy 227 (2024) 120463]`); one
+  notice's DOI was cut there (`10.1016/j.rser.20`). So a DOI recorded from a notice is not a safe key for
+  refusing later downloads: `retractions` refuses by name and bytes, and by DOI only through Crossref's own
+  answer. The 11 retracted documents (5 papers, 6 notices) were all caught by their download name; the 5
+  papers also carry the `RETRACTED` watermark as a line of its own on page 1 or 2 (case matters: *retracted
+  position*, *retracted states* occur in body text). Crossref lists retractions in `updated-by`/`update-to`,
+  in the same batched `filter=doi:` query `crossref` uses.
 - **DOI case varies**: page-1 DOIs are stored as printed (Kluwer `10.1023/A:…`; 16 mixed-case in the library),
   learned ones lowercase. Compare `lower(doi)` everywhere (dedupe's DOI tier and `sweep` didn't before v18).
 
