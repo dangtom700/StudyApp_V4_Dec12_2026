@@ -60,8 +60,8 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 
 | Stage | Runs | On by default |
 |---|---|---|
-| `articles` | `add articles` | yes |
-| `books` | `add books` (skipped with a warning if the archive drive is missing) | yes |
+| `articles` | `add articles`: retracted papers out of the library and of the new downloads first, then the new downloads, dedupe to vectors | yes |
+| `books` | `add books`, the same (skipped with a warning if the archive drive is missing) | yes |
 | `vocab` | concepts from article keywords | yes |
 | `profiles` | concept profiles and Wikipedia concepts (~3 min) | yes |
 | `tag` | concept tags per chunk and document (~16–21 min when it retags) | yes |
@@ -70,12 +70,16 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 | `define` | mined definitions and Wikipedia leads (~16–25 min when the profiles changed) | yes |
 | `export` | the Obsidian vault | yes |
 | `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
-| `crossref` | look up the papers you cite but lack on Crossref (cached; not asked with `--offline`), then learn the DOIs of those you downloaded | yes |
+| `crossref` | look up the papers you cite but lack on Crossref, and which of them were retracted (cached; not asked with `--offline`), then learn the DOIs of those you downloaded | yes |
 | `reports` | report notes in the vault: coverage, acquisitions, trends and the reading queue, whose ticks it stores (under a minute) | yes |
 | `evalbooks` | fuel-cell book check (seconds) | no |
 | `eval` | article hold-out P@5 / R@10 (minutes) | no |
 | `review` | print the queue of doubtful tags | yes |
 | `stats` | corpus counts | yes |
+
+Retracted papers leave first: `add` removes them from the library and deletes retracted downloads before
+anything else runs, so the later stages never see them. A run without `articles` and `books` (e.g.
+`-all +export`) skips that check; `studyapp retracted` runs it alone.
 
 New articles change the keywords, so they trigger the whole chain (vocab → profiles → tag → define).
 New books alone skip `vocab`. Only the concept pages need `define`, so `-define` gives a quicker run and
@@ -90,7 +94,7 @@ scripts\run_pipeline.bat --dry-run            what `add` would do; change nothin
 scripts\run_pipeline.bat --log                stage output to logs\pipeline_<time>.log
 ```
 
-Other options: `--offline` (ask Wikipedia nothing), `--jobs N` (worker processes, default 10),
+Other options: `--offline` (ask Wikipedia and Crossref nothing; cached answers still used), `--jobs N` (worker processes, default 10),
 `--env NAME` (conda environment, default `StudyAppV4`), `--out DIR`, `--related N`, `--no-articles` and
 `--prune` (passed to `export`), `--keep-going` (carry on after a failed stage). `--help` lists everything.
 Edit the defaults in the `RUN_…` and option lines at the top of the script, but not while it is running:

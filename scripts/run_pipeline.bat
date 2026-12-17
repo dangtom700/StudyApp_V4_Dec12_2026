@@ -4,6 +4,12 @@ rem  StudyApp V4 pipeline: runs the stages below in order, each only if it is
 rem  switched on. Every stage is incremental (it skips work whose inputs have
 rem  not changed), so a full run on an unchanged library takes a few minutes.
 rem
+rem  Retracted papers are kept out first: `add` starts by removing retracted
+rem  documents from the library and deleting retracted new downloads, so every
+rem  later stage of the run sees the library without them (seconds; Crossref
+rem  is asked only about DOIs it wasn't asked before). A run without the
+rem  articles and books stages skips that check: `studyapp retracted` runs it alone.
+rem
 rem  Typical costs when there IS work: new articles change the keywords, so
 rem  vocab rebuilds, profiles follow (~3 min), tag retags the library
 rem  (~21 min) and define rescans every page (~25 min). New books alone: the
@@ -25,7 +31,7 @@ rem The repo root, before `shift` moves %0 away from the script.
 set "REPO=%~dp0.."
 
 rem ---- stage defaults: 1 = run, 0 = skip -------------------------------------
-set "RUN_ARTICLES=1"   & rem add articles: retracted papers out of the library, then new downloads in ..\articles - retractions, dedupe, compress, hash, ingest, enrich, vectors
+set "RUN_ARTICLES=1"   & rem add articles: retractions (library and new downloads), then dedupe, compress, hash, ingest, enrich, vectors for ..\articles
 set "RUN_BOOKS=1"      & rem add books: the same for ..\books (skipped with a warning if the book drive is missing)
 set "RUN_VOCAB=1"      & rem M1 concepts from article keywords
 set "RUN_PROFILES=1"   & rem M2 concept profiles + Wikipedia concepts (~3 min; what tag needs)
@@ -35,8 +41,8 @@ set "RUN_FTS=1"        & rem M4 full-text search index
 set "RUN_DEFINE=1"     & rem M2 mined definitions + Wikipedia leads (~25 min when the profiles changed)
 set "RUN_EXPORT=1"     & rem M4 Obsidian vault
 set "RUN_PROMPTS=1"    & rem reading lists for the prompts in the vault (notes\prompts), ~2 min
-set "RUN_CROSSREF=1"   & rem look up the papers you cite but lack on Crossref (cached; asks only new DOIs), then learn the DOIs of those you downloaded (offline too)
-set "RUN_REPORTS=1"    & rem report notes in the vault (notes\reports): coverage, acquisitions
+set "RUN_CROSSREF=1"   & rem look up the papers you cite but lack on Crossref, and which were retracted (cached; asks only new DOIs), then learn the DOIs of those you downloaded (offline too)
+set "RUN_REPORTS=1"    & rem report notes in the vault (notes\reports): coverage, acquisitions (retracted papers left out), trends, reading queue
 set "RUN_EVALBOOKS=0"  & rem fuel-cell book check (a few seconds)
 set "RUN_EVAL=0"       & rem article hold-out P@5 / R@10 (minutes)
 set "RUN_REVIEW=1"     & rem print the review queue of doubtful tags
@@ -327,8 +333,9 @@ echo.
 echo   scripts\run_pipeline.bat [+stage] [-stage] [options]
 echo.
 echo Stages, in run order (default in brackets; edit the RUN_ lines at the top to change defaults):
-echo   articles   [%RUN_ARTICLES%]  add articles: new downloads in ..\articles, dedupe to vectors
-echo   books      [%RUN_BOOKS%]  add books: new downloads in ..\books; needs the book drive
+echo   articles   [%RUN_ARTICLES%]  add articles: retracted papers out of the library and of ..\articles,
+echo                   then the new downloads in ..\articles, dedupe to vectors
+echo   books      [%RUN_BOOKS%]  add books: the same for ..\books; needs the book drive
 echo   vocab      [%RUN_VOCAB%]  M1 concepts from article keywords
 echo   profiles   [%RUN_PROFILES%]  M2 concept profiles, ~3 min; what tag needs
 echo   tag        [%RUN_TAG%]  M3 concept tags, ~21 min when inputs changed
@@ -337,8 +344,9 @@ echo   fts        [%RUN_FTS%]  M4 full-text search index
 echo   define     [%RUN_DEFINE%]  M2 definitions for concept pages, ~25 min when the profiles changed
 echo   export     [%RUN_EXPORT%]  M4 Obsidian vault
 echo   prompts    [%RUN_PROMPTS%]  reading lists for the prompts in the vault, ~2 min
-echo   crossref   [%RUN_CROSSREF%]  Crossref records of the papers you cite but lack (online, cached); learns DOIs of downloads
-echo   reports    [%RUN_REPORTS%]  report notes in the vault: coverage, acquisitions
+echo   crossref   [%RUN_CROSSREF%]  Crossref records of the papers you cite but lack, and their retractions (online, cached);
+echo                   learns DOIs of downloads
+echo   reports    [%RUN_REPORTS%]  report notes in the vault: coverage, acquisitions, trends, reading queue
 echo   evalbooks  [%RUN_EVALBOOKS%]  fuel-cell book check
 echo   eval       [%RUN_EVAL%]  article hold-out P@5 / R@10, minutes
 echo   review     [%RUN_REVIEW%]  print the review queue
@@ -349,7 +357,8 @@ echo                      e.g.  -all +fts +export      only the search index and
 echo.
 echo Options:
 echo   --force STAGE      redo STAGE from scratch, repeatable: vocab, profiles, tag, related, fts, define, crossref
-echo   --dry-run          run only the add stages, as a dry run: list what would happen, change nothing
+echo   --dry-run          run only the add stages, as a dry run: list what would happen (retracted papers
+echo                      to remove included), change nothing
 echo   --offline          define asks Wikipedia nothing; crossref and add's retraction check ask Crossref nothing
 echo   --jobs N           worker processes, default %JOBS%
 echo   --out DIR          export to DIR instead of STUDYAPP_ROOT\notes
