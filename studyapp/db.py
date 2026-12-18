@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -482,9 +482,22 @@ CREATE INDEX retractions_name ON retractions(name);
 CREATE INDEX retractions_doc ON retractions(doc_id);
 """
 
+# v20: whether a cited DOI Crossref doesn't know exists at all (doi.org's handle
+# API, corpus/crossref.py). A DOI cut short in a reference list (`10.1007/978-3`)
+# exists nowhere and pools the citations of many different works; one Crossref
+# doesn't hold may still be real (DataCite: arXiv, EU reports, data sets).
+SCHEMA_V20 = """
+CREATE TABLE doi_registry (
+    doi        TEXT PRIMARY KEY,       -- lowercase
+    registered INTEGER NOT NULL,       -- 1: doi.org knows it; 0: it exists nowhere
+    checked_at TEXT NOT NULL
+) WITHOUT ROWID;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
-                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19]
+                         SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19,
+                         SCHEMA_V20]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

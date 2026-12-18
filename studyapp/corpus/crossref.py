@@ -18,17 +18,27 @@ removal notice in a work's `updated-by` (the retracted paper; sources: the
 publisher and Retraction Watch) or `update-to` (the notice itself). Every
 record fetched here also fills retraction_checks, and `check_retractions` asks
 for just that (and the title) for DOIs of the library and of incoming files.
+
+The DOI registry: a DOI Crossref doesn't know is asked once of doi.org's
+handle API (`check_registry`, cached in doi_registry). A DOI cut short when a
+reference list was read (`10.1007/978-3`, `10.3390/ijerph1`) exists nowhere
+and pools the citations of many different works, so it ranked high on the
+acquisition list; one registered elsewhere (DataCite: arXiv, EU reports, data
+sets) is a real work and stays.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from studyapp.vocab import wikipedia
 
 API_URL = "https://api.crossref.org/works"
+REGISTRY_URL = "https://doi.org/api/handles/"
+REGISTRY_INTERVAL = 0.5     # s between doi.org requests (one DOI each)
 BATCH = 20
 MIN_INTERVAL = 1.0          # s between requests: well inside Crossref's public-pool limits
 FIELDS = "DOI,title,container-title,issued,author,type,is-referenced-by-count,updated-by,update-to"
@@ -38,6 +48,10 @@ RETRACTION_TYPES = frozenset({"retraction", "withdrawal", "removal"})   # not co
 
 def client(min_interval: float = MIN_INTERVAL, opener=None) -> wikipedia.Client:
     return wikipedia.Client(min_interval=min_interval, opener=opener, api_url=API_URL)
+
+
+def registry_client(min_interval: float = REGISTRY_INTERVAL, opener=None) -> wikipedia.Client:
+    return wikipedia.Client(min_interval=min_interval, opener=opener, api_url=REGISTRY_URL)
 
 
 @dataclass
@@ -240,6 +254,58 @@ def checks(conn: sqlite3.Connection, dois: list[str] | None = None) -> dict[str,
         for r in conn.execute(f"{sql} WHERE doi IN ({','.join('?' * len(chunk))})", chunk):
             out[r[0]] = Check(r[0], bool(r[1]), *r[2:])
     return out
+
+
+def registry_due(conn: sqlite3.Connection, dois: list[str]) -> list[str]:
+    """Those of `dois` (lowercase) that Crossref answered "not found" and doi.org wasn't asked about."""
+    cached = works(conn, dois)
+    unknown = [d for d in dict.fromkeys(x.lower() for x in dois) if d in cached and not cached[d].found]
+    if not unknown or not _has(conn, "doi_registry"):
+        return unknown
+    asked: set[str] = set()
+    for i in range(0, len(unknown), 500):
+        chunk = unknown[i:i + 500]
+        asked |= {d for (d,) in conn.execute(
+            f"SELECT doi FROM doi_registry WHERE doi IN ({','.join('?' * len(chunk))})", chunk)}
+    return [d for d in unknown if d not in asked]
+
+
+def check_registry(conn: sqlite3.Connection, dois: list[str], api: wikipedia.Client,
+                   progress=None) -> LookupResult:
+    """Ask doi.org whether each of `dois` exists and cache the answers. The handle
+    API's responseCode: 1 found, 200 found but without a URL value (still registered),
+    100 not found (also a 404). Anything else (offline, 5xx, 429 after the retries)
+    caches nothing: tried again on the next run."""
+    result = LookupResult()
+    wanted = list(dict.fromkeys(d.lower() for d in dois))
+    for i, doi in enumerate(wanted, 1):
+        before = api.requests
+        data = api.get({"type": "URL"}, path=urllib.parse.quote(doi, safe="/"))
+        result.requests += api.requests - before
+        result.asked += 1
+        if isinstance(data, dict) and data.get("responseCode") in (1, 100, 200):
+            registered = data["responseCode"] != 100
+        elif data is None and api.status == 404:
+            registered = False
+        else:
+            result.failed += 1
+            continue
+        result.found += registered
+        result.not_found += not registered
+        conn.execute("INSERT OR REPLACE INTO doi_registry(doi, registered, checked_at) VALUES (?, ?, ?)",
+                     (doi, int(registered), _now()))
+        conn.commit()
+        if progress:
+            progress(i, len(wanted))
+    return result
+
+
+def unregistered_dois(conn: sqlite3.Connection) -> set[str]:
+    """Cited DOIs that exist nowhere (doi.org doesn't know them): cut short when read.
+    Empty before the v20 schema."""
+    if not _has(conn, "doi_registry"):
+        return set()
+    return {d for (d,) in conn.execute("SELECT doi FROM doi_registry WHERE registered = 0")}
 
 
 def retracted_dois(conn: sqlite3.Connection) -> set[str]:

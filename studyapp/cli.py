@@ -869,6 +869,19 @@ def cmd_crossref(args) -> int:
             gone = len(crossref.retracted_dois(conn) & set(dois))
             if gone:
                 print(f"{gone:,} of them retracted: left off the acquisition list")
+            # DOIs Crossref doesn't know: real elsewhere (arXiv, DataCite), or cut short when read.
+            due = crossref.registry_due(conn, dois)
+            if due:
+                g = crossref.check_registry(conn, due, crossref.registry_client(),
+                                            progress=lambda done, total: print(f"\r  doi.org: {done:,}/{total:,}",
+                                                                               end="", flush=True))
+                print(("\n" if g.asked - g.failed else "")
+                      + f"doi.org asked about {g.asked:,} DOI(s) unknown to Crossref: {g.found:,} registered elsewhere"
+                      + (f", {g.failed:,} failed (tried again next run)" if g.failed else ""))
+            nowhere = len(crossref.unregistered_dois(conn) & set(dois))
+            if nowhere:
+                print(f"{nowhere:,} DOI{' unknown to Crossref exists' if nowhere == 1 else 's unknown to Crossref exist'}"
+                      " nowhere (cut short in a reference list): left off the acquisition list")
         # Downloaded papers whose PDF shows no DOI on page 1: matched to the cached records.
         m = learn_dois(conn)
         ambiguous = [(d, conn.execute("SELECT title FROM documents WHERE doc_id = ?", (d,)).fetchone()[0])
@@ -889,17 +902,21 @@ def cmd_acquisitions(args) -> int:
     import csv
 
     from studyapp.corpus.doi_match import doi_records
-    from studyapp.use.acquisitions import acquisitions, retracted_missing
+    from studyapp.use.acquisitions import acquisitions, retracted_missing, unregistered_missing
 
     conn = db.connect_readonly(load_paths().db)
     try:
         items = acquisitions(conn, args.min, None if args.csv else args.top)
         learned = sum(1 for r in doi_records(conn) if r.source == "crossref-title")
         retracted = len(retracted_missing(conn, args.min))
+        nowhere = len(unregistered_missing(conn, args.min))
     finally:
         conn.close()
     if retracted:
         print(f"({retracted:,} retracted paper{'' if retracted == 1 else 's'} left off the list)")
+    if nowhere:
+        print(f"({nowhere:,} DOI{' that exists' if nowhere == 1 else 's that exist'} nowhere left off the list: "
+              "cut short in a reference list)")
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)

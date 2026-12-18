@@ -12,7 +12,7 @@ import pytest
 from studyapp import cli
 from studyapp.corpus import crossref
 from studyapp.corpus.doi_match import doi_records, doi_rows, learn_dois, set_owner_doi
-from studyapp.use.acquisitions import acquisitions
+from studyapp.use.acquisitions import acquisitions, unregistered_missing
 from studyapp.use.export_reports import export_reports
 
 ITEMS = {
@@ -104,6 +104,86 @@ def test_a_doi_with_a_comma_is_not_put_in_a_filter(v4):
     opener = FakeCrossref()
     r = crossref.lookup(v4, ["10.1/a,b", "10.1038/nature14539"], _client(opener))
     assert opener.asked == [["10.1038/nature14539"]] and r.skipped == 1
+
+
+# --- the DOI registry: DOIs cut short in a reference list exist nowhere ----------------
+
+class FakeRegistry:
+    """doi.org's handle API: {"responseCode": 1} for a registered DOI, 404 for one that doesn't exist."""
+
+    def __init__(self, registered=(), fail: int | None = None, no_url=()):
+        self.registered, self.fail, self.asked = {d.lower() for d in registered}, fail, []
+        self.no_url = set(no_url)          # registered, but no URL value: {"responseCode": 200, "values": []}
+
+    def __call__(self, req, timeout=None):
+        assert "@" not in req.get_header("User-agent")
+        url = urllib.parse.urlparse(req.full_url)
+        assert url.netloc == "doi.org" and url.path.startswith("/api/handles/")
+        doi = urllib.parse.unquote(url.path.removeprefix("/api/handles/"))
+        self.asked.append(doi)
+        if self.fail:
+            raise urllib.error.HTTPError(req.full_url, self.fail, "nope", {}, None)
+        if doi.lower() not in self.registered | self.no_url:
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+        code = 200 if doi.lower() in self.no_url else 1
+        resp = io.BytesIO(json.dumps({"responseCode": code, "handle": doi}).encode())
+        resp.__enter__ = lambda *a: resp
+        return resp
+
+
+def _registry(opener):
+    return crossref.registry_client(min_interval=0.0, opener=opener)
+
+
+def test_registry_answers_are_cached_and_a_failure_is_not(v4, monkeypatch):
+    monkeypatch.setattr(crossref.wikipedia.time, "sleep", lambda s: None)
+    cut, real = "10.1007/978-3", "10.2777/308407"          # cut by a line break; an EU report (DataCite)
+    crossref.lookup(v4, [cut, real, DEEP], _client(FakeCrossref()))
+    assert crossref.registry_due(v4, [cut, real, DEEP, "10.1/never-asked"]) == [cut, real]   # only Crossref's unknowns
+    r = crossref.check_registry(v4, [cut, real], _registry(FakeRegistry(fail=503)))
+    assert r.failed == 2 and crossref.registry_due(v4, [cut, real]) == [cut, real]       # tried again next run
+    opener = FakeRegistry(registered=[real])
+    r = crossref.check_registry(v4, [cut, real], _registry(opener))
+    assert (r.asked, r.found, r.not_found, r.failed) == (2, 1, 1, 0) and opener.asked == [cut, real]
+    assert crossref.unregistered_dois(v4) == {cut}
+    assert crossref.registry_due(v4, [cut, real]) == []
+    odd = "10.6633/ijns.201709.19(5).01"                   # a real one with no URL value on doi.org
+    crossref.lookup(v4, [odd], _client(FakeCrossref()))
+    opener = FakeRegistry(no_url=[odd])
+    assert crossref.check_registry(v4, [odd], _registry(opener)).found == 1
+    assert opener.asked == [odd] and odd not in crossref.unregistered_dois(v4)      # parentheses quoted and back
+
+
+def test_a_doi_that_exists_nowhere_leaves_the_list(library):
+    crossref.lookup(library, [DEEP, FCBOOK, EDGEPAPER], _client(FakeCrossref()))      # EDGEPAPER: not on Crossref
+    assert EDGEPAPER in {a.doi for a in acquisitions(library, min_citers=3)}           # not asked yet: kept
+    crossref.check_registry(library, [EDGEPAPER], _registry(FakeRegistry(registered=[EDGEPAPER])))
+    assert EDGEPAPER in {a.doi for a in acquisitions(library, min_citers=3)}           # registered elsewhere: kept
+    crossref.check_registry(library, [EDGEPAPER], _registry(FakeRegistry()))
+    assert {a.doi for a in acquisitions(library, min_citers=3)} == {DEEP, FCBOOK}
+    assert [m.doi for m in unregistered_missing(library, 3)] == [EDGEPAPER]
+
+
+def test_cli_crossref_asks_the_registry_only_about_crossrefs_unknowns(library, source_paths, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    registry, real_client, real_registry = FakeRegistry(), crossref.client, crossref.registry_client
+    monkeypatch.setattr(crossref, "client", lambda **kw: real_client(min_interval=0.0, opener=FakeCrossref()))
+    monkeypatch.setattr(crossref, "registry_client", lambda **kw: real_registry(min_interval=0.0, opener=registry))
+    assert cli.main(["crossref", "--min", "3"]) == 0
+    assert registry.asked == [EDGEPAPER]
+    out = capsys.readouterr().out
+    assert "1 DOI unknown to Crossref exists nowhere" in out
+    assert cli.main(["crossref", "--min", "3"]) == 0 and registry.asked == [EDGEPAPER]     # cached
+    assert cli.main(["acquisitions", "--min", "3"]) == 0
+    assert "(1 DOI that exists nowhere left off the list" in capsys.readouterr().out
+
+
+def test_report_note_counts_what_was_left_off(library, tmp_path):
+    crossref.lookup(library, [DEEP, FCBOOK, EDGEPAPER], _client(FakeCrossref()))
+    crossref.check_registry(library, [EDGEPAPER], _registry(FakeRegistry()))
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "Left off: 1 DOI that exists nowhere" in text and "10.1/edge" not in text
 
 
 # --- ranking ---------------------------------------------------------------------

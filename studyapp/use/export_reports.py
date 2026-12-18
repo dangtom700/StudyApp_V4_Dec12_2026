@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from studyapp.corpus.doi_match import DoiRecord, doi_records
-from studyapp.use.acquisitions import Acquisition, acquisitions
+from studyapp.use.acquisitions import Acquisition, acquisitions, retracted_missing, unregistered_missing
 from studyapp.use.coverage import FEW_SOURCES, FOUND_WEIGHT, SUBSTANTIVE_CHUNKS, ConceptCoverage, coverage
 from studyapp.use.queue import LISTS, MARK, QUEUE_TOP, Gap, Queue, queue, read_queue_ticks, save_ticks
 from studyapp.use.trends import BASE, RECENT, ConceptTrend, Trends, sparkline, trends
@@ -102,7 +102,7 @@ def _doi_lines(records: list[DoiRecord], doc_link) -> list[str]:
 
 
 def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, doc_link,
-                       records: list[DoiRecord]) -> str:
+                       records: list[DoiRecord], retracted: int = 0, unregistered: int = 0) -> str:
     looked_up = sum(1 for a in items if a.title)
     learned = [r for r in records if r.source == "crossref-title"]
     owner = [r for r in records if r.source == "owner"]
@@ -119,6 +119,11 @@ def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, 
         + (f" · {len(learned):,} DOI{'' if len(learned) == 1 else 's'} learned from Crossref titles" if learned else ""),
         "",
     ]
+    left = ([f"{retracted:,} retracted paper{'' if retracted == 1 else 's'}"] if retracted else []) + \
+        ([f"{unregistered:,} DOI{' that exists' if unregistered == 1 else 's that exist'} nowhere (cut short in "
+          "a reference list, so one stood for several different works)"] if unregistered else [])
+    if left:
+        lines += ["Left off: " + "; ".join(left) + ".", ""]
     for n, a in enumerate(items[:ACQUISITIONS_TOP], 1):
         url = f"https://doi.org/{a.doi}"
         head = f"[{_escape(a.title)}]({url})" if a.title else f"[{a.doi}]({url}) \"{_escape(a.label[:200])}\""
@@ -261,7 +266,9 @@ def export_reports(conn: sqlite3.Connection, vault: Path, *, min_citers: int = 5
     wanted = acquisitions(conn, min_citers)
     _put(out_dir / "acquisitions.md", {"report": "acquisitions", "min_citers": min_citers, "papers": len(wanted)},
          _acquisitions_note(wanted, min_citers, concept_link,
-                            lambda d: doc_link(d) if d in docs else d[:12], doi_records(conn)), result)
+                            lambda d: doc_link(d) if d in docs else d[:12], doi_records(conn),
+                            len(retracted_missing(conn, min_citers)), len(unregistered_missing(conn, min_citers))),
+         result)
     r = trends(conn)
     _put(out_dir / "trends.md", {"report": "trends", "periods": r.periods}, _trends_note(r, concept_link), result)
     path = out_dir / "queue.md"

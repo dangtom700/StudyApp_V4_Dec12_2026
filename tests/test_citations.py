@@ -95,3 +95,24 @@ def test_book_typesetting_hyphens_and_digitless_stubs():
             f"[3] E. F, PLoS One. https://doi.org/10.1371/journal{nl}")
     assert [c.doi for c in extract_citations(text)] == ["10.1016/j.heliyon.2021.e06543", "10.1007/978-1-4939-2113-3"]
     assert is_stub("10.1371/journal.pone") and is_stub("10.1016/j.jclepro")
+
+
+def test_soft_hyphen_line_breaks_inside_dois():
+    # Real reference lists: a soft hyphen (U+00AD) where the DOI's own "-" was broken across lines.
+    sh, nl = "\xad", chr(10)
+    text = (f"[54] Res. Prospects, 767–791. https://doi.org/10.1007/978{sh}{nl}3-030-85603-8_23. {nl}"
+            f"[55] Sci. Rep. 7 (2017) 8837. https://doi.org/10.1038/s41598{sh}{nl}017-08879-x. {nl}"
+            f"[56] After a letter it is only a break: https://doi.org/10.1016/j.heli{sh}{nl}yon.2021.e06543{nl}"
+            f"[57] A soft hyphen with nothing after it https://doi.org/10.1007/978{sh}{nl}[58] Next{nl}"
+            f"[59] A hyphen and a soft one: https://doi.org/10.1007/s12010-018-{sh}2838-{sh}{nl}8{nl}"
+            f"[60] A U+2010 and a soft one: https://doi.org/10.1007/978\u2010{sh} {nl}981\u201016\u20108877\u20105_19{nl}")
+    assert [c.doi for c in extract_citations(text)] == [
+        "10.1007/978-3-030-85603-8_23", "10.1038/s41598-017-08879-x", "10.1016/j.heliyon.2021.e06543",
+        "10.1007/s12010-018-2838-8", "10.1007/978-981-16-8877-5_19"]
+    assert is_stub("10.1007/978" + sh)
+
+
+def test_line_starting_with_a_hyphen_continues_the_doi():
+    nl = chr(10)
+    assert dewrap(f"https://doi.org/10.1007/978-3 {nl}-030-13068-8_131.{nl}[32] S. Hou") == \
+        f"https://doi.org/10.1007/978-3-030-13068-8_131.{nl}[32] S. Hou"

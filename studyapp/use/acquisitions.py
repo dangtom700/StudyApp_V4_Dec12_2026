@@ -104,8 +104,16 @@ def retracted_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
     return [m for m in missing(conn, min_citers, None) if m.doi in gone]
 
 
+def unregistered_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
+    """The cited DOIs left off the list because they exist nowhere: cut short when a
+    reference list was read, each pooling the citations of several different works."""
+    gone = crossref.unregistered_dois(conn) - crossref.retracted_dois(conn)
+    return [m for m in missing(conn, min_citers, None) if m.doi in gone]
+
+
 def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None = None) -> list[Acquisition]:
-    gone = crossref.retracted_dois(conn)          # retracted: never worth fetching
+    # retracted: never worth fetching; a DOI that exists nowhere: not a work at all
+    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn)
     wanted = [m for m in missing(conn, min_citers, None) if m.doi not in gone]
     if not wanted:
         return []

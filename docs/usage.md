@@ -70,7 +70,7 @@ takes minutes. It stops at the first failing stage (exit code 1). Finished work 
 | `define` | mined definitions and Wikipedia leads (~16–25 min when the profiles changed) | yes |
 | `export` | the Obsidian vault | yes |
 | `prompts` | reading lists for the prompts in the vault (~2 min) | yes |
-| `crossref` | look up the papers you cite but lack on Crossref, and which of them were retracted (cached; not asked with `--offline`), then learn the DOIs of those you downloaded | yes |
+| `crossref` | look up the papers you cite but lack on Crossref, and which of them were retracted; ask doi.org whether those Crossref doesn't know exist at all (cached; not asked with `--offline`), then learn the DOIs of those you downloaded | yes |
 | `reports` | report notes in the vault: coverage, acquisitions, trends and the reading queue, whose ticks it stores (under a minute) | yes |
 | `evalbooks` | fuel-cell book check (seconds) | no |
 | `eval` | article hold-out P@5 / R@10 (minutes) | no |
@@ -239,6 +239,11 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   time), and caches every answer, so a later run asks only for new DOIs. It sends no personal details. It also
   records whether each paper was retracted; **acquisitions** (and the dossier's *works they cite most*) leave
   retracted papers out and say how many.
+- **DOIs that exist nowhere:** a DOI Crossref doesn't know is asked once of doi.org (one a request, twice a
+  second; cached in `doi_registry`). One registered elsewhere stays on the list (arXiv, EU reports and data
+  sets are DataCite's); one doi.org doesn't know either was cut short when a reference list was read
+  (`10.1007/978-3`, `10.3390/ijerph1`). It stood for several different works at once, so it ranked high:
+  **acquisitions** and the dossier leave it out, and `acquisitions.md` says how many under *Left off*.
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
   print none, Science Advances prints it on the last page, arXiv has none). After the lookup, `crossref`
   (with `--offline` too) gives a DOI-less article the DOI of a listed paper whose title fills whole lines near

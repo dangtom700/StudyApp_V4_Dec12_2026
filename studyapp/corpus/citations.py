@@ -27,13 +27,21 @@ from dataclasses import dataclass
 from studyapp.ingest.identity import DOI_RE, clean_doi, is_article_doi
 
 STAGE = "citations"
-CITATIONS_VERSION = 3      # part of the stage marker: bump to re-parse every document
+CITATIONS_VERSION = 4      # part of the stage marker: bump to re-parse every document
 REF_TEXT_MAX = 300
 _LOOKBACK = 400
 
 # Head: a DOI cut after `.`, `/`, `-`, `_`, `(`, or right after ASCE's `(ASCE)`.
 _WRAP_RE = re.compile(
     r'(10\.\d{4,9}/(?:\([A-Za-z]+\)|[^\s"<>]*[./\-_(]))[ \t]*\r?\n[ \t]*([0-9A-Za-z(][^\s"<>\[]*)')
+# A DOI whose next line starts with its own `-` (`10.1007/978-3 ` NL `-030-13068-8_131`):
+# no reference starts with a hyphen, so the head may end in anything.
+_DASH_WRAP_RE = re.compile(r'(10\.\d{4,9}/[^\s"<>]*[0-9A-Za-z])[ \t]*\r?\n[ \t]*(-[0-9A-Za-z][^\s"<>\[]*)')
+# A soft hyphen (U+00AD) inside a DOI, mostly where a line break split it
+# (`10.1007/978` SHY NL `3-030-...`). Same rule as the U+2010 hyphens below:
+# after a letter (or a `-`) a break (dropped), otherwise the DOI's own `-`. Without this
+# the DOI ended at the soft hyphen and one cut stem pooled many different books.
+_SOFT_HYPHEN_RE = re.compile(r'(10\.\d{4,9}/[^\s"<>\xad]+)\xad(?:[ \t]*\r?\n[ \t]*)?(?=[0-9A-Za-z(])')
 _BRACKET_ONLY_RE = re.compile(r"^\([a-z]+\)$", re.I)
 _STUB_END = (".", "(", "-", "/", ":", "_")
 # Where a reference starts: `[12]`, a line starting `12.`, or (author-year style) the previous DOI.
@@ -63,7 +71,19 @@ def _join(m: re.Match) -> str:
 def dewrap(text: str) -> str:
     """Rejoin DOIs broken across lines (a DOI can wrap more than once)."""
     for _ in range(3):
-        joined = _WRAP_RE.sub(_join, text)
+        joined = _DASH_WRAP_RE.sub(r"\1\2", _WRAP_RE.sub(_join, text))
+        if joined == text:
+            break
+        text = joined
+    return text
+
+
+def _soft_hyphens(text: str) -> str:
+    """Soft hyphens inside DOIs: dropped after a letter or a hyphen (some typesetters put
+    one after the DOI's own `-`: `s12010-018-` SHY `2838`), `-` otherwise. A DOI can hold several."""
+    for _ in range(5):
+        joined = _SOFT_HYPHEN_RE.sub(
+            lambda m: m[1] if m[1][-1].isalpha() or m[1][-1] in "-" + _UNICODE_HYPHENS else m[1] + "-", text)
         if joined == text:
             break
         text = joined
@@ -74,7 +94,7 @@ def is_stub(doi: str) -> bool:
     """A DOI cut short by a line break that couldn't be rejoined:
     `10.1016/j`, `10.1061/(asce`, `10.1061/(asce)`, `10.1023/a:`."""
     suffix = doi.split("/", 1)[1] if "/" in doi else ""
-    return (len(suffix) < 4 or doi.endswith(_STUB_END) or doi.count("(") != doi.count(")")
+    return (len(suffix) < 4 or doi.endswith(_STUB_END) or doi.count("(") != doi.count(")") or "\xad" in doi
             or bool(_BRACKET_ONLY_RE.match(suffix))
             or not any(ch.isdigit() for ch in suffix))     # 10.1371/journal, 10.1016/j.jclepro
 
@@ -88,7 +108,7 @@ class Citation:
 def extract_citations(text: str, own_doi: str | None = None) -> list[Citation]:
     """Distinct DOIs cited in `text`, in order of first appearance, each with
     the text of the reference it ends (<= REF_TEXT_MAX chars)."""
-    text = _ZERO_WIDTH_RE.sub("", text)
+    text = _soft_hyphens(_ZERO_WIDTH_RE.sub("", text))
     text = dewrap(_LETTER_BREAK_HYPHEN_RE.sub("", text).translate(_HYPHEN_TABLE))
     own = (own_doi or "").lower()
     out: dict[str, Citation] = {}

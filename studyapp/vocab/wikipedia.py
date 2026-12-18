@@ -92,11 +92,12 @@ class Client:
                 time.sleep(wait)
             self._last = time.monotonic()
 
-    def get(self, params: dict) -> dict | None:
+    def get(self, params: dict, path: str = "") -> dict | None:
         """The decoded JSON response, or None if it never got through. `status`
-        is then the HTTP status that refused it (None: no answer, e.g. offline)."""
+        is then the HTTP status that refused it (None: no answer, e.g. offline).
+        `path` is appended to the API URL (doi.org takes the DOI in the path)."""
         self.status = None
-        url = self.api_url + "?" + urllib.parse.urlencode(params)
+        url = self.api_url + path + "?" + urllib.parse.urlencode(params)
         backoff = INITIAL_BACKOFF
         for attempt in range(MAX_ATTEMPTS):
             self._throttle()

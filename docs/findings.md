@@ -51,8 +51,26 @@ and the tests.
 - **Some cited DOIs are cut short or not Crossref's** (2026-12-13, `studyapp crossref`): of the 3,854 papers cited by ≥ 5
   documents and missing, Crossref knew 3,729. Most of the other 125 are arXiv DOIs (`10.48550/…`, registered with
   DataCite, not Crossref) or DOIs cut at a line break by citation extraction (`10.1007/978-3`, `10.1002/978111`:
-  book DOIs ending in an ISBN). The cut ones are an `enrich` extraction issue, not fixed yet; the acquisition list
-  shows them with their citing reference's text.
+  book DOIs ending in an ISBN).
+- **A cut DOI ranks high on the acquisition list** (2026-12-17): many different references reduce to the same
+  stem, so their citers add up (`10.1007/978` SHY was "cited by 27": 27 different Springer books, #24 of 4,162).
+  Two causes, seen in the text: a **soft hyphen** (U+00AD) where the DOI's own `-` was broken across lines
+  (`10.1007/978` SHY ⏎ `3-030-85603-8_23`; 4,125 citations ended there), sometimes right after a real `-` or a
+  U+2010 (then it is only a break: joining both gave `978--981`); and a line that **starts with the DOI's `-`**
+  (`10.1007/978-3 ` ⏎ `-030-…`). Fixed in `CITATIONS_VERSION` 4: 646 documents changed, 5,329 stubs replaced by
+  4,643 full DOIs. Breaks with no hyphen at all (`10.1016/j.energy.20 ` ⏎ `13.08.013`) can't be told from a
+  complete DOI followed by text, so the rest are found another way: doi.org's handle API knows every registered
+  DOI (Crossref's and DataCite's). Of the 103 DOIs Crossref didn't know, **65 exist nowhere** (cut stems, and
+  RSC's template placeholder `10.1039/x0xx00000x`) and are left off; 38 are real (26 arXiv, EU and NIST
+  reports, data sets). `responseCode` 200 means registered without a URL value, not unknown. Three DOIs with `--`
+  are right: ASEE's `10.18260/1-2--36632`, and one printed so.
+- **A PDF's page 1 can start with the previous article** (2026-12-17): *Machine learning: Trends, perspectives,
+  and prospects* (Science) opens on the last page of *Data, privacy, and the greater good*, printed on the same
+  sheet, so page-1 extraction gave it that article's DOI (`science.aac4520`) and the paper stayed on the
+  acquisition list under its own (`aaa8415`). Fixed by hand (`meta --doi`), like *Greedy function approximation*
+  and *The rise of graphene*, which print no DOI. *Support-Vector Networks* has two DOIs (Kluwer's original
+  `10.1023/a:1022627411411`, Springer's `10.1007/bf00994018`); a document holds one, so the other stays listed,
+  marked *maybe in the library*.
 - **The most-cited papers are the least likely to print a DOI** (2026-12-14): of the papers the owner downloaded
   from the acquisition list, those with a page-1 DOI left it (*Deep learning*, XGBoost, LIME) and four stayed:
   Kluwer papers of 1997–2001 (*Random Forests*, *Differential Evolution*) print no DOI at all (assigned later),
