@@ -257,3 +257,36 @@ def test_cli_crossref_names_ambiguous_documents(lib, source_paths, monkeypatch, 
     assert cli.main(["crossref", "--offline"]) == 0
     out = capsys.readouterr().out
     assert "ambiguous: Random Forest - Lep Breiman" in out and RF_DOC[:12] in out
+
+
+# --- page-1 DOIs read again (a rule added after the document was ingested) ----------
+
+def test_ingest_gives_an_arxiv_pdf_its_arxiv_doi(v4, source_paths):
+    sha, _ = _put(source_paths.articles_dir, _make_pdf(["arXiv:1706.03762v7 [cs.CL] 2 Aug 2023 " + _words("w", 500)]))
+    _ingest(v4, source_paths)
+    assert doi_of(v4, sha) == "10.48550/arxiv.1706.03762"
+
+
+ARXIV_DOC, BROKEN_DOC = "x" * 64, "k" * 64
+
+
+def test_learn_dois_reads_page_1_again_with_todays_rules(lib):
+    add_doc(lib, ARXIV_DOC, "Attention Is All You Need\narXiv:1706.03762v7  [cs.CL]  2 Aug 2023\nA. Vaswani")
+    add_doc(lib, BROKEN_DOC, "Control-Oriented Modeling\n@DOI: 10.1115/1.1648308#\nIntroduction")
+    lib.execute("UPDATE documents SET doi = '10.1115/1.1648308#' WHERE doc_id = ?", (BROKEN_DOC,))
+    lib.commit()
+    r = learn_dois(lib)
+    assert {(x.doc_id, x.old, x.doi) for x in r.reread} == {
+        (ARXIV_DOC, None, "10.48550/arxiv.1706.03762"), (BROKEN_DOC, "10.1115/1.1648308#", "10.1115/1.1648308")}
+    assert doi_of(lib, ARXIV_DOC) == "10.48550/arxiv.1706.03762" and doi_of(lib, BROKEN_DOC) == "10.1115/1.1648308"
+    assert learn_dois(lib).reread == []                                  # once
+
+
+def test_reread_leaves_owner_dois_and_good_page_1_dois_alone(lib):
+    add_doc(lib, ARXIV_DOC, "arXiv:1706.03762v7 [cs.CL]")
+    lib.execute("INSERT INTO doc_doi VALUES (?, NULL, 'owner', NULL, 'now')", (ARXIV_DOC,))     # owner: no DOI
+    add_doc(lib, BROKEN_DOC, "doi:10.1016/j.x.2024.1\narXiv:1706.03762v7 [cs.CL]")
+    lib.execute("UPDATE documents SET doi = '10.1016/j.x.2024.1' WHERE doc_id = ?", (BROKEN_DOC,))
+    lib.commit()
+    assert learn_dois(lib).reread == []
+    assert doi_of(lib, ARXIV_DOC) is None and doi_of(lib, BROKEN_DOC) == "10.1016/j.x.2024.1"

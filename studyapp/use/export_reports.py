@@ -104,6 +104,8 @@ def _doi_lines(records: list[DoiRecord], doc_link) -> list[str]:
 def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, doc_link,
                        records: list[DoiRecord], retracted: int = 0, unregistered: int = 0) -> str:
     looked_up = sum(1 for a in items if a.title)
+    held = [a for a in items if a.held]
+    items = [a for a in items if not a.held]
     learned = [r for r in records if r.source == "crossref-title"]
     owner = [r for r in records if r.source == "owner"]
     lines = [
@@ -114,8 +116,9 @@ def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, 
         "without one, the text of a citing reference is shown. **Thin**: a concept the citers share that no "
         "substantive book covers (see [coverage](coverage.md)).", "",
         f"**{len(items):,} papers** · {looked_up:,} with a Crossref record · "
-        f"{sum(1 for a in items if a.thin):,} cited from thin topics · {sum(1 for a in items if a.held):,} maybe "
-        "in the library already (same title and kind, no DOI)"
+        f"{sum(1 for a in items if a.thin):,} cited from thin topics"
+        + (f" · {len(held):,} [maybe in the library already](#maybe-in-the-library-already), listed apart"
+           if held else "")
         + (f" · {len(learned):,} DOI{'' if len(learned) == 1 else 's'} learned from Crossref titles" if learned else ""),
         "",
     ]
@@ -139,12 +142,24 @@ def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, 
             why.append("from " + ", ".join(concept_link(c, label) for c, label in zip(a.concept_ids, a.concepts)))
         if a.thin:
             why.append("**thin:** " + ", ".join(_escape(t) for t in a.thin))
-        if a.held:
-            why.append("maybe in the library: " + doc_link(a.held))
         if why:
             lines.append("   " + " · ".join(why))
     if len(items) > ACQUISITIONS_TOP:
         lines += ["", f"… {len(items) - ACQUISITIONS_TOP:,} more: `studyapp acquisitions --csv FILE`"]
+    if held:
+        lines += ["", "## Maybe in the library already", "",
+                  "Papers a library document may be, though it doesn't carry the cited DOI: a document of the same "
+                  "title and kind (a book without a DOI, or the same paper under another DOI), or the book a cited "
+                  "chapter is in. Check before downloading: dedupe deletes a copy of what the library has. "
+                  "If a document without a DOI is the paper, the command shown takes it off for good (a document "
+                  "holds one DOI: one that has its own stays listed here).", ""]
+        for a in held:
+            name = _escape(a.title or a.label[:200])
+            via = "its book: " if a.held_via == "book" else ""
+            fix = ("" if a.held_via == "book" else f" (as {a.held_doi})" if a.held_doi
+                   else f" · `studyapp meta {a.held[:12]} --doi {a.doi}`")
+            lines.append(f"- [{name}](https://doi.org/{a.doi}) · cited by {a.citers} of yours → {via}"
+                         f"{doc_link(a.held)}{fix}")
     if learned or owner:
         lines += ["", "## DOIs learned", "",
                   "Documents whose PDF shows no DOI on page 1, matched to a paper above by its title and first author "
@@ -264,7 +279,8 @@ def export_reports(conn: sqlite3.Connection, vault: Path, *, min_citers: int = 5
     _put(out_dir / "coverage.md", {"report": "coverage", "concepts": len(items)},
          _coverage_note(items, lambda c: concept_link(c.concept_id, c.label)), result)
     wanted = acquisitions(conn, min_citers)
-    _put(out_dir / "acquisitions.md", {"report": "acquisitions", "min_citers": min_citers, "papers": len(wanted)},
+    _put(out_dir / "acquisitions.md", {"report": "acquisitions", "min_citers": min_citers,
+                                       "papers": sum(1 for a in wanted if not a.held)},
          _acquisitions_note(wanted, min_citers, concept_link,
                             lambda d: doc_link(d) if d in docs else d[:12], doi_records(conn),
                             len(retracted_missing(conn, min_citers)), len(unregistered_missing(conn, min_citers))),

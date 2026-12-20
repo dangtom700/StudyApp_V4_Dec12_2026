@@ -231,8 +231,11 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
 
 - **acquisitions** starts from `missing` (cited by at least `--min` of your documents, not in the library) and
   ranks by the citers, with citers from your core topics (the concepts most of your documents cover) counting
-  more. Each paper shows the concepts its citers share, *thin* for those no substantive book covers, and
-  *maybe in the library* when a book or article of the same title is held without a DOI (books have none).
+  more. Each paper shows the concepts its citers share and *thin* for those no substantive book covers.
+  Papers a library document may already be are marked *maybe in the library* (the report lists them apart,
+  under *Maybe in the library already*): a book or article with the same whole title (books have no DOI; a
+  paper can have two, e.g. Kluwer's and Springer's, or a conference and a journal version), or, for a cited
+  chapter, its book. Check those before downloading: dedupe deletes a copy of what the library has.
   Titles, venues, years and authors come from `crossref`; before it has run, the text of a citing reference
   is shown. Reads only.
 - **crossref** asks Crossref for 20 DOIs per request, once a second (~3,900 papers: about 3 minutes the first
@@ -245,12 +248,15 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   (`10.1007/978-3`, `10.3390/ijerph1`). It stood for several different works at once, so it ranked high:
   **acquisitions** and the dossier leave it out, and `acquisitions.md` says how many under *Left off*.
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
-  print none, Science Advances prints it on the last page, arXiv has none). After the lookup, `crossref`
+  print none, Science Advances prints it on the last page). An arXiv PDF gets arXiv's DOI from the
+  `arXiv:1706.03762v7 [cs.CL]` stamp in its margin; `crossref` also reads page 1 again, once, for articles
+  ingested before a page-1 rule changed (no DOI, or a misread one such as `10.1115/1.1648308#`) and prints
+  each change as `page 1: … -> …`. After the lookup, `crossref`
   (with `--offline` too) gives a DOI-less article the DOI of a listed paper whose title fills whole lines near
   the top of its page 1 and whose first author's surname is on that page; it then leaves the list, and
   `acquisitions.md` lists it under *DOIs learned*. A wrong one: `studyapp meta <hash> --doi none`. Books, and
-  papers Crossref doesn't know, get theirs by hand:
-  `studyapp meta <hash> --doi 10.48550/arxiv.1706.03762` (*Attention Is All You Need*).
+  papers Crossref doesn't know, get theirs by hand (the *Maybe in the library already* section prints the
+  command for a document without a DOI): `studyapp meta <hash> --doi 10.1201/9781003333760`.
 
 ### Concepts
 

@@ -91,6 +91,24 @@ and the tests.
   papers also carry the `RETRACTED` watermark as a line of its own on page 1 or 2 (case matters: *retracted
   position*, *retracted states* occur in body text). Crossref lists retractions in `updated-by`/`update-to`,
   in the same batched `filter=doi:` query `crossref` uses.
+- **Papers the owner had stayed on the acquisition list** (audit of all 4,114, 2026-12-19, after dedupe
+  deleted a book downloaded twice for a listed chapter): (1) **arXiv PDFs** print no DOI, but carry a margin
+  stamp `arXiv:1706.03762v7  [cs.CL]  2 Aug 2023`; only 3 library PDFs have one, 2 of them on the list
+  (*Attention Is All You Need*, 37 citers; *Adam*). The version and bracketed category tell the stamp from a
+  reference to a preprint. (2) **Page-1 DOIs misread**, 6 of 12,927: a trailing `#` (ASME's `@DOI:
+  10.1115/1.1648308#`, 12 citers) and 5 stubs cut at a line break (`10.1016/j.mat-`, `10.14279/depo`), now
+  passed over for the next DOI. Re-extracting for it would take hours, so `crossref` reads page 1 again for
+  articles with no or a misread DOI, only when that DOI is in page 1's text. *Materials Today* news pages hold
+  several briefs, each ending with its own DOI, so the first DOI on page 1 is a neighbour's: no rule gives
+  them the right one. (3) **A cited chapter whose book is held** (3: *Digital Twin: Mitigating …* in
+  *Transdisciplinary Perspectives on Complex Systems*, 2 chapters of *Artificial Intelligence in Healthcare*):
+  matched by the container title, which may be the library title minus a ` - subtitle`. (4) **A title match
+  on the main title alone is wrong for articles**: *Microplastics in the Marine Environment: A Review of the
+  Methods …* (Hidalgo-Ruz 2012) is not *Microplastics in the marine environment* (Andrady 2011); articles now
+  need their whole title, books keep the one-side subtitle rule. Conference papers (`proceedings-article`)
+  match articles (LIME's NAACL DOI, the KDD version held). A document holds one DOI, so a paper with two
+  (Kluwer/Springer, conference/journal) stays *maybe in the library*, listed apart and never offered a
+  `meta --doi` that would swap its own DOI away. Ten cited DOIs end in `#`; parses strip it from now on.
 - **DOI case varies**: page-1 DOIs are stored as printed (Kluwer `10.1023/A:…`; 16 mixed-case in the library),
   learned ones lowercase. Compare `lower(doi)` everywhere (dedupe's DOI tier and `sweep` didn't before v18).
 

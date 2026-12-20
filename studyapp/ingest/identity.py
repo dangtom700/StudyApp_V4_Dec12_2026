@@ -46,12 +46,13 @@ def is_sha256(value: str) -> bool:
 
 
 def clean_doi(raw: str) -> str:
-    """Strip a trailing period, or a closing bracket that the DOI didn't open.
-    Balanced brackets stay: 10.1016/S0013-4686(24)00377-3 contains them."""
+    """Strip a trailing period or `#` (ASME prints `@DOI: 10.1115/1.1648308#`), or a
+    closing bracket that the DOI didn't open. Balanced brackets stay:
+    10.1016/S0013-4686(24)00377-3 contains them."""
     doi = raw
     while doi:
         last = doi[-1]
-        if last == "." or (last in _CLOSERS and doi.count(last) > doi.count(_CLOSERS[last])):
+        if last in ".#" or (last in _CLOSERS and doi.count(last) > doi.count(_CLOSERS[last])):
             doi = doi[:-1]
         else:
             break
@@ -63,12 +64,37 @@ def is_article_doi(doi: str) -> bool:
 
 
 def find_article_doi(text: str) -> str | None:
-    """The first DOI in `text` that can name an article, or None."""
+    """The first DOI in `text` that can name an article, or None. A DOI cut short by a
+    line break (`10.1016/j.jbusres.` then `2026.116609` on the next line) is passed over:
+    it names no paper, or every paper of a journal."""
+    from studyapp.corpus.citations import is_stub          # here: citations imports this module
+
     for match in DOI_RE.finditer(text):
         doi = clean_doi(match.group(0))
-        if is_article_doi(doi):
+        if is_article_doi(doi) and not is_stub(doi.lower()):
             return doi
     return None
+
+
+# arXiv stamps the left margin of page 1 of every PDF it serves with the paper's id,
+# version and category: `arXiv:1706.03762v7  [cs.CL]  2 Aug 2023`. The version and
+# the bracketed category tell the stamp from a reference to some other preprint.
+_ARXIV_STAMP_RE = re.compile(r"arXiv:(\d{4}\.\d{4,5}|[a-z][a-z-]*(?:\.[A-Z]{2})?/\d{7})v\d+\s*\[[A-Za-z.-]+\]")
+ARXIV_DOI_PREFIX = "10.48550/arxiv."
+
+
+def arxiv_doi(text: str) -> str | None:
+    """The DOI arXiv gives the preprint whose stamp is in `text` (DataCite's: Crossref
+    doesn't know it), or None."""
+    m = _ARXIV_STAMP_RE.search(text)
+    return ARXIV_DOI_PREFIX + m.group(1).lower() if m else None
+
+
+def page1_doi(text: str) -> str | None:
+    """A document's own DOI as page 1 shows it: a printed DOI, else arXiv's from its stamp.
+    Ingest stores it; `studyapp crossref` reads page 1 again when this rule changes
+    (corpus/doi_match.py). Dedupe and the retraction check keep to printed DOIs."""
+    return find_article_doi(text) or arxiv_doi(text)
 
 
 def clean_title(original_name: str) -> str:

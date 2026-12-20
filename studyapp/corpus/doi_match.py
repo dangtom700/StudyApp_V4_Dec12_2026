@@ -1,10 +1,15 @@
 """DOIs not found on page 1: learned from a Crossref title match, or set by the owner.
 
-Ingest takes a document's DOI from page 1's text only (ingest/pdf.py). Classic papers
-print none (Kluwer 1997-2001: their DOIs were assigned later), some journals print it
-on the last pages (Science Advances), and arXiv PDFs have none. Such a paper, once
-downloaded, stayed on the acquisition list, which drops a paper only when a library
-document holds its DOI.
+Ingest takes a document's DOI from page 1's text only (ingest/pdf.py): a printed DOI,
+else the DOI of the arXiv id stamped in the margin (`page1_doi`, 2026-12-19). Classic
+papers print none (Kluwer 1997-2001: their DOIs were assigned later) and some journals
+print it on the last pages (Science Advances). Such a paper, once downloaded, stayed
+on the acquisition list, which drops a paper only when a library document holds its DOI.
+
+Page 1 is read again (`reread_page1`, run first by `learn_dois`) for the articles whose
+DOI today's rules would read differently: those with none (the arXiv stamp was not read
+before 2026-12-19) and those with a DOI now known to be misread (`10.1115/1.1648308#`,
+`10.1016/j.mat-` cut by a line break). Re-extracting the library for it would take hours.
 
 `doc_doi` (schema v18) records the DOIs from elsewhere. The effective DOI, copied into
 documents.doi so that every reader of that column sees it, is by precedence:
@@ -73,9 +78,46 @@ class Learned:
 
 
 @dataclass
+class Reread:
+    doc_id: str
+    old: str | None                   # the DOI read at ingest
+    doi: str | None                   # page 1's DOI by today's rules
+    title: str | None
+
+
+@dataclass
 class MatchResult:
     learned: list[Learned] = field(default_factory=list)
     ambiguous: list[str] = field(default_factory=list)       # doc_ids matching several DOIs: left alone
+    reread: list[Reread] = field(default_factory=list)       # page-1 DOIs read again with today's rules
+
+
+def _misread(doi: str) -> bool:
+    from studyapp.corpus.citations import is_stub
+    from studyapp.ingest.identity import is_article_doi
+
+    return not is_article_doi(doi) or is_stub(doi.lower())
+
+
+def reread_page1(conn: sqlite3.Connection) -> list[Reread]:
+    """Give each article that has no doc_doi row the DOI page 1 shows by today's rules
+    (identity.page1_doi), when it has none or a misread one. Commits per document."""
+    from studyapp.ingest.identity import page1_doi
+
+    todo = [(d, doi, title) for d, doi, title in conn.execute(
+        "SELECT doc_id, doi, title FROM documents WHERE kind = 'article' AND text_status = 'ok' "
+        "AND doc_id NOT IN (SELECT doc_id FROM doc_doi) ORDER BY doc_id") if doi is None or _misread(doi)]
+    out = []
+    for doc_id, old, title in todo:
+        row = conn.execute("SELECT text FROM pages WHERE doc_id = ? AND page_no = 1", (doc_id,)).fetchone()
+        if not row or not row[0] or (old and old not in row[0]):
+            continue                    # no page 1, or a DOI that didn't come from it: not ours to correct
+        doi = page1_doi(row[0])
+        if doi != old:
+            conn.execute("UPDATE documents SET doi = ? WHERE doc_id = ?", (doi, doc_id))
+            conn.commit()
+            out.append(Reread(doc_id, old, doi, title))
+    return out
 
 
 def _records(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str, str]]]:
@@ -107,7 +149,7 @@ def _blocks(page: str):
 def learn_dois(conn: sqlite3.Connection) -> MatchResult:
     """Give DOI-less articles the DOI of a cached Crossref record they match (see the
     module doc). Writes a crossref-title row and documents.doi, committing per document."""
-    result = MatchResult()
+    result = MatchResult(reread=reread_page1(conn))
     records = _records(conn)
     if not records:
         return result
@@ -155,10 +197,10 @@ class OwnerDoi:
 
 
 def _page1_doi(conn: sqlite3.Connection, doc_id: str) -> str | None:
-    from studyapp.ingest.identity import find_article_doi
+    from studyapp.ingest.identity import page1_doi
 
     row = conn.execute("SELECT text FROM pages WHERE doc_id = ? AND page_no = 1", (doc_id,)).fetchone()
-    return find_article_doi(row[0]) if row else None
+    return page1_doi(row[0]) if row else None
 
 
 def set_owner_doi(conn: sqlite3.Connection, doc_id: str, value: str) -> OwnerDoi:

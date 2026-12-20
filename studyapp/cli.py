@@ -888,6 +888,10 @@ def cmd_crossref(args) -> int:
                      for d in m.ambiguous]
     finally:
         conn.close()
+    for x in m.reread:                  # page 1 read again by today's rules (arXiv stamps, misread DOIs)
+        print(f"  page 1: {(x.title or x.doc_id)[:80]}: {x.old or 'no DOI'} -> {x.doi or 'no DOI'}")
+    if m.reread:
+        print(f"{len(m.reread):,} DOI{'' if len(m.reread) == 1 else 's'} read again from page 1")
     for x in m.learned:
         print(f"  learned: {(x.title or x.doc_id)[:80]} -> {x.doi}")
     for d, title in ambiguous:          # matches several papers: the owner decides (`meta --doi`)
@@ -943,7 +947,7 @@ def cmd_acquisitions(args) -> int:
         if a.thin:
             notes.append("thin: " + ", ".join(a.thin))
         if a.held:
-            notes.append(f"maybe in the library: {a.held[:12]}")
+            notes.append(f"maybe in the library{' (its book)' if a.held_via == 'book' else ''}: {a.held[:12]}")
         if notes:
             print("        " + " · ".join(notes))
     if not any(a.title for a in items):

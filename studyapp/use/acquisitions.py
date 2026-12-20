@@ -14,13 +14,22 @@ Each paper also gets the concepts its citers share (why it matters), a thin
 marker for those of them with no substantive book (coverage's `no-book`: a
 paper there fills a gap), its Crossref record when `studyapp crossref` has
 cached one (else the text of a citing reference), and `held`: a library
-document of the same kind with the same title. Books in the library have no
-DOI, so a cited book can be held without `missing` knowing; matching the kind
-keeps the article "Deep learning" from matching the book of that name.
+document that may be the paper, so the owner needn't fetch it (the report lists
+these apart). Books in the library have no DOI, and some papers have two (the
+Kluwer and Springer DOIs of one article, a conference and a journal version), so
+a paper can be held without `missing` knowing. `held_via`:
+
+- "title": a document of the same kind with the same title. Matching the kind
+  keeps the article "Deep learning" from matching the book of that name; an
+  article needs its whole title ("Microplastics in the marine environment" is
+  not "Microplastics in the Marine Environment: A Review of the Methods ...").
+- "book": a cited chapter whose book is in the library (the owner downloaded a
+  book twice for a chapter on the list; dedupe deleted it both times).
 Reads only.
 """
 from __future__ import annotations
 
+import bisect
 import math
 import re
 import sqlite3
@@ -36,6 +45,8 @@ CITER_FLOOR = 0.25          # what a citer with no central concept still counts
 TOP_CONCEPTS = 5            # a citing document's concepts that make up its centrality
 SHARED = 3                  # concepts shown per paper (held by >= 2 of its citers)
 BOOK_TYPES = {"book", "monograph", "edited-book", "reference-book", "book-set"}
+ARTICLE_TYPES = {"journal-article", "proceedings-article"}
+PREFIX_WORDS = 4            # a book title this long may stand for a library book that adds a subtitle
 _LIBGEN_RE = re.compile(r" - (?P<title>.+?) \(\d{4}\b")      # "Authors - Title (2021, Publisher) - libgen.li"
 _SERIES_RE = re.compile(r"^\[[^\]]*\]\s*")                   # "[Advances in Industrial Control] ..."
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -56,7 +67,9 @@ class Acquisition:
     concepts: list[str] = field(default_factory=list)      # shared by its citers (pref labels)
     concept_ids: list[int] = field(default_factory=list)
     thin: list[str] = field(default_factory=list)          # of those, the ones with no substantive book
-    held: str | None = None                 # doc_id of a library document of that title and kind
+    held: str | None = None                 # doc_id of a library document that may be it
+    held_via: str | None = None             # "title" (same title and kind) | "book" (a chapter's book)
+    held_doi: str | None = None             # that document's own DOI: the paper under another DOI
 
 
 def _norm(title: str) -> str:
@@ -75,9 +88,12 @@ def _title_keys(title: str) -> tuple[set[str], set[str]]:
 
 
 class _Titles:
-    """Library titles per kind. A match needs the full title on at least one side:
-    two different books may share a main title ('Advancing cybersecurity: a
-    comprehensive review ...' and 'Advancing cybersecurity: AI-driven ...')."""
+    """Library titles per kind. Articles match on their whole title. A book may drop
+    its subtitle, on one side only: two different books may share a main title
+    ('Advancing cybersecurity: a comprehensive review ...' and 'Advancing
+    cybersecurity: AI-driven ...'). A cited book title of PREFIX_WORDS words or more
+    also matches the one library book that starts with it ('Transdisciplinary
+    Perspectives on Complex Systems' for '... Systems - New findings and approaches')."""
 
     def __init__(self, conn: sqlite3.Connection):
         self.full: dict[tuple[str, str], str] = {}
@@ -88,14 +104,29 @@ class _Titles:
                 self.full.setdefault((kind, k), doc_id)
             for k in short:
                 self.short.setdefault((kind, k), doc_id)
+        self.books = sorted(k for kind, k in self.full if kind == "book")
 
     def find(self, kind: str, title: str) -> str | None:
         full, short = _title_keys(title)
+        if kind != "book":
+            return next((self.full[(kind, k)] for k in full if (kind, k) in self.full), None)
         for k in full:
             hit = self.full.get((kind, k)) or self.short.get((kind, k))
             if hit:
                 return hit
-        return next((self.full[(kind, k)] for k in short if (kind, k) in self.full), None)
+        hit = next((self.full[(kind, k)] for k in short if (kind, k) in self.full), None)
+        return hit or next(filter(None, (self._starting(k) for k in full)), None)
+
+    def _starting(self, key: str) -> str | None:
+        """The one library book whose title starts with `key` and goes on, if just one does."""
+        if len(key.split()) < PREFIX_WORDS:
+            return None
+        found: set[str] = set()
+        for k in self.books[bisect.bisect_left(self.books, key + " "):]:
+            if not k.startswith(key + " "):
+                break
+            found.add(self.full[("book", k)])
+        return found.pop() if len(found) == 1 else None
 
 
 def retracted_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
@@ -149,9 +180,15 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
         if w and w.found:
             a.title, a.container, a.year, a.type, a.authors, a.cited_by = (
                 w.title, w.container, w.year, w.type, w.authors, w.cited_by)
-            kind = "book" if w.type in BOOK_TYPES else "article" if w.type == "journal-article" else None
+            kind = "book" if w.type in BOOK_TYPES else "article" if w.type in ARTICLE_TYPES else None
             if kind and w.title:
-                a.held = library.find(kind, w.title)
+                a.held, a.held_via = library.find(kind, w.title), "title"
+            elif w.type == "book-chapter" and w.container:
+                a.held, a.held_via = library.find("book", w.container), "book"
+            if a.held:
+                (a.held_doi,) = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (a.held,)).fetchone()
+            else:
+                a.held_via = None
         out.append(a)
     out.sort(key=lambda a: (-a.score, -a.citers, a.doi))
     return out[:top] if top else out

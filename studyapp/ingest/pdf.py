@@ -39,7 +39,7 @@ from typing import Iterator
 from studyapp.config import EMPTY_TEXT_MIN_WORDS, Paths
 from studyapp.corpus.chunk import chunk_text, page_span, page_starts
 from studyapp.corpus.doi_match import effective_doi
-from studyapp.ingest.identity import find_article_doi, is_sha256, provisional_kind
+from studyapp.ingest.identity import is_sha256, page1_doi, provisional_kind
 from studyapp.ingest.names import import_name_maps, refresh_titles, titles
 from studyapp.text import text_status
 
@@ -351,7 +351,7 @@ def ingest_pdfs(
         else:
             if ex.sha256 is not None and ex.sha256 != ex.doc_id:
                 result.hash_mismatch.append(ex.doc_id)
-            page1 = find_article_doi(ex.pages[0]) if ex.pages else None
+            page1 = page1_doi(ex.pages[0]) if ex.pages else None
             # Read per document, not once per run: `meta --doi` takes no run lock, and an
             # owner DOI set while a long run extracts must not be overwritten from a snapshot.
             row = conn.execute("SELECT doi, source FROM doc_doi WHERE doc_id = ?", (ex.doc_id,)).fetchone()

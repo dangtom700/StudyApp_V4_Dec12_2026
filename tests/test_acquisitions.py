@@ -269,6 +269,53 @@ def test_maybe_in_library_drops_a_subtitle_on_one_side_only(library):
         ITEMS["10.1007/978-3-662-fc"]["title"] = ["Fuel Cell Fundamentals"]
 
 
+def test_an_article_needs_its_whole_title(library):
+    """'Microplastics in the Marine Environment: A Review of the Methods ...' (Hidalgo-Ruz
+    2012) is not 'Microplastics in the marine environment' (Andrady 2011): seen 2026-12-19."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'Deep learning: a review of methods', 'journal-article', '[]', 'now')", (DEEP,))
+    _doc(library, "dd" * 32, "article", "Deep Learning")
+    library.commit()
+    assert {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP].held is None
+    library.execute("UPDATE documents SET title = 'Deep learning: A review of methods' WHERE doc_id = ?", ("dd" * 32,))
+    library.commit()
+    assert {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP].held == "dd" * 32
+
+
+def test_a_conference_paper_is_held_by_an_article_of_that_title(library, tmp_path):
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'Why Should I Trust You?', 'proceedings-article', '[]', 'now')", (DEEP,))
+    _doc(library, "dd" * 32, "article", "Why Should I Trust You", doi="10.1145/other-venue")
+    library.commit()
+    a = {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]
+    assert (a.held, a.held_doi) == ("dd" * 32, "10.1145/other-venue")
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "(as 10.1145/other-venue)" in text and f"--doi {DEEP}" not in text    # never swap its own DOI away
+
+
+def test_a_chapter_is_held_by_its_book(library):
+    """The owner downloaded 'Transdisciplinary Perspectives on Complex Systems' twice for a
+    chapter on the list; dedupe deleted it both times: the book was in the library."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, container, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'Digital Twin: Mitigating Unpredictable Behavior', "
+                    "'Transdisciplinary Perspectives on Complex Systems', 'book-chapter', '[]', 'now')", (DEEP,))
+    _doc(library, "dd" * 32, "book", "Transdisciplinary perspectives on complex systems - New findings and approaches")
+    library.commit()
+    a = {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]
+    assert (a.held, a.held_via) == ("dd" * 32, "book")
+    assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held_via is None   # not looked up
+
+
+def test_report_lists_papers_maybe_held_apart(library, tmp_path):
+    crossref.lookup(library, [DEEP, FCBOOK], _client(FakeCrossref()))
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    ranked, apart = text.split("## Maybe in the library already")
+    assert "Fuel Cell Fundamentals" not in ranked and "1. **[Deep learning]" in ranked
+    assert "Fuel Cell Fundamentals" in apart and "--doi 10.1007/978-3-662-fc" in apart
+
+
 # --- commands and the vault ----------------------------------------------------------
 
 def test_cli_acquisitions_prints_and_writes_csv(library, source_paths, monkeypatch, capsys, tmp_path):
