@@ -202,8 +202,8 @@ def dossier(conn: sqlite3.Connection, concept_id: int, *, per: int = PER_SETTING
             if ref and doi not in refs:
                 refs[doi] = ref
     has_crossref = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'crossref_works'").fetchone()
-    # retracted works: not recommended reading; a DOI that exists nowhere: cut short, not a work
-    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn)
+    # retracted works: not recommended reading; a DOI that exists nowhere or names a whole journal: not a work
+    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn) | crossref.serial_dois(conn)
     for doi in sorted((d for d in counts if d not in gone), key=lambda d: (-counts[d], d))[:cited]:
         held = conn.execute("SELECT doc_id, title FROM documents WHERE lower(doi) = ?", (doi,)).fetchone()
         if held:
@@ -211,7 +211,8 @@ def dossier(conn: sqlite3.Connection, concept_id: int, *, per: int = PER_SETTING
             continue
         title = conn.execute("SELECT title FROM crossref_works WHERE doi = ? AND found = 1",
                              (doi,)).fetchone() if has_crossref else None
-        out.cited.append(Cited(doi, (title[0] if title and title[0] else refs.get(doi) or doi)[:200], counts[doi], None))
+        title = crossref.clean(title[0]) if title else None
+        out.cited.append(Cited(doi, (title or refs.get(doi) or doi)[:200], counts[doi], None))
     out.book = best_book(conn, concept_id)
     return out
 

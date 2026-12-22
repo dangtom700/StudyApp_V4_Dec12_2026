@@ -109,6 +109,22 @@ and the tests.
   match articles (LIME's NAACL DOI, the KDD version held). A document holds one DOI, so a paper with two
   (Kluwer/Springer, conference/journal) stays *maybe in the library*, listed apart and never offered a
   `meta --doi` that would swap its own DOI away. Ten cited DOIs end in `#`; parses strip it from now on.
+- **Review of the report at `--min 15`** (2026-12-21, 91 papers): (1) **a DOI cut back to its journal's** passes
+  the registry check, because doi.org knows the journal: `10.1002/14651858` (*Cochrane Database of Systematic
+  Reviews*, 25 citers) pooled 25 different reviews (`…14651858.CD0xxxxx`), and `10.1158/1078-0432` 13. Crossref
+  types them `journal`; such DOIs (and `book-series`, `proceedings-series`, `report-series`) are left off.
+  (2) **Crossref text carries markup**: 26 cached titles had JATS tags (`Ti<sub>3</sub>AlC<sub>2</sub>`,
+  `<scp>PEM</scp>`), 39 titles and 212 venues HTML entities, one venue escaped twice (`&amp;lt;BR&amp;gt;`,
+  shown as text in the note). Cleaned on reading, so the cache needn't be fetched again; `doi_match.norm`
+  already stripped both. (3) **Held but listed**, 5: a chapter whose container is a *series* (U-Net's is
+  *Lecture Notes in Computer Science*; the library has the MICCAI volume under the chapter's title: now a
+  chapter of ≥ 4 words matches a document of its whole title); a footnote mark glued to Crossref's title
+  (*… A Unified View1*: ignored after a lowercase letter, so `CO2` keeps its digit); and three the owner set
+  by hand: a JSTOR copy (stable URL `30036540` = DOI `10.2307/30036540`), an old Elsevier PDF whose title
+  is still its cut download name (`Constrained-model-predictive-control--Stability-and-optimalit_2000_Automatic`)
+  and a book whose download name has typos (*what a waste 2_0 … to 20250*). (4) Two library documents are
+  titled *Summary for Policymakers*: one is the IPCC 2023 synthesis SPM, the other a chemistry Supporting
+  Information file under the wrong title.
 - **DOI case varies**: page-1 DOIs are stored as printed (Kluwer `10.1023/A:…`; 16 mixed-case in the library),
   learned ones lowercase. Compare `lower(doi)` everywhere (dedupe's DOI tier and `sweep` didn't before v18).
 

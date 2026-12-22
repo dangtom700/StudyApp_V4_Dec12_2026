@@ -151,7 +151,7 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents c
 
 ```
 studyapp coverage [--top 30] [--flag F] [--csv FILE]   concepts with high demand and few substantive sources
-studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage, acquisitions, trends and the reading queue, linked to the concept notes
+studyapp reports [--vault DIR] [--min 15]       🔒 notes/reports/: coverage, acquisitions, trends and the reading queue, linked to the concept notes
 ```
 
 - **coverage** ranks every active concept by *demand* (articles whose authors chose it as a keyword)
@@ -247,6 +247,15 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   sets are DataCite's); one doi.org doesn't know either was cut short when a reference list was read
   (`10.1007/978-3`, `10.3390/ijerph1`). It stood for several different works at once, so it ranked high:
   **acquisitions** and the dossier leave it out, and `acquisitions.md` says how many under *Left off*.
+  So do they with a DOI of a **whole journal or series** (Crossref type `journal`): papers' DOIs cut back to
+  their journal's, as 25 Cochrane reviews were to `10.1002/14651858`. doi.org knows those, so only the type
+  tells them apart.
+- **Titles from Crossref** are shown as plain text: its markup (`Ti<sub>3</sub>`, `<scp>`) and HTML entities
+  (`&amp;`) are removed when the cache is read. A *maybe in the library* match ignores a footnote mark glued to
+  the end of a Crossref title (*… A Unified View1*), and a cited chapter of 4 words or more also matches a
+  book or article of its whole title (U-Net's container is the series *Lecture Notes in Computer Science*).
+- `acquisitions.md` lists papers cited by at least 15 documents (`reports --min`; `acquisitions` and `crossref`
+  default to 5).
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
   print none, Science Advances prints it on the last page). An arXiv PDF gets arXiv's DOI from the
   `arXiv:1706.03762v7 [cs.CL]` stamp in its margin; `crossref` also reads page 1 again, once, for articles

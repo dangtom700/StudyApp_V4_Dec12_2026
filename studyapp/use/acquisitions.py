@@ -23,8 +23,16 @@ a paper can be held without `missing` knowing. `held_via`:
   keeps the article "Deep learning" from matching the book of that name; an
   article needs its whole title ("Microplastics in the marine environment" is
   not "Microplastics in the Marine Environment: A Review of the Methods ...").
+  A footnote mark glued to the end of a Crossref title ('... A Unified View1') is
+  ignored. A chapter whose book isn't found may be a document of its whole title
+  (CHAPTER_WORDS words at least): U-Net's container is the series 'Lecture Notes
+  in Computer Science', and the library has the volume under the chapter's title.
 - "book": a cited chapter whose book is in the library (the owner downloaded a
   book twice for a chapter on the list; dedupe deleted it both times).
+
+Left off: retracted papers, DOIs that exist nowhere, and DOIs of a whole journal
+or series (Crossref type `journal`: the Cochrane reviews cut back to
+`10.1002/14651858` pooled 25 different reviews).
 Reads only.
 """
 from __future__ import annotations
@@ -50,6 +58,8 @@ PREFIX_WORDS = 4            # a book title this long may stand for a library boo
 _LIBGEN_RE = re.compile(r" - (?P<title>.+?) \(\d{4}\b")      # "Authors - Title (2021, Publisher) - libgen.li"
 _SERIES_RE = re.compile(r"^\[[^\]]*\]\s*")                   # "[Advances in Industrial Control] ..."
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_FOOTNOTE_RE = re.compile(r"(?<=[a-z])(?:[1-9]|[*†‡])$")      # Crossref's 'Toward A Unified View1'; not 'CO2'
+CHAPTER_WORDS = 4           # a chapter title this long may be a library document of that whole title
 
 
 @dataclass
@@ -81,7 +91,7 @@ def _title_keys(title: str) -> tuple[set[str], set[str]]:
     title inside a library-genesis download name. Short: those without a subtitle."""
     title = _SERIES_RE.sub("", display_title(title))
     m = _LIBGEN_RE.search(title)
-    forms = {title} | ({m["title"]} if m else set())
+    forms = {title, _FOOTNOTE_RE.sub("", title)} | ({m["title"]} if m else set())
     keep = lambda keys: {k for k in keys if len(k.split()) >= 2}      # noqa: E731
     full = keep(_norm(f) for f in forms)
     return full, keep(_norm(f.split(":")[0]) for f in forms) - full
@@ -117,6 +127,16 @@ class _Titles:
         hit = next((self.full[(kind, k)] for k in short if (kind, k) in self.full), None)
         return hit or next(filter(None, (self._starting(k) for k in full)), None)
 
+    def whole(self, title: str) -> str | None:
+        """An article or book of exactly this title, if it has CHAPTER_WORDS words or more:
+        a chapter downloaded alone, or a volume filed under the chapter it was got for."""
+        for k in _title_keys(title)[0]:
+            if len(k.split()) >= CHAPTER_WORDS:
+                hit = self.full.get(("article", k)) or self.full.get(("book", k))
+                if hit:
+                    return hit
+        return None
+
     def _starting(self, key: str) -> str | None:
         """The one library book whose title starts with `key` and goes on, if just one does."""
         if len(key.split()) < PREFIX_WORDS:
@@ -142,9 +162,16 @@ def unregistered_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
     return [m for m in missing(conn, min_citers, None) if m.doi in gone]
 
 
+def serial_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
+    """The cited DOIs left off the list because they name a whole journal or series:
+    papers' DOIs cut back to their journal's."""
+    gone = crossref.serial_dois(conn) - crossref.retracted_dois(conn) - crossref.unregistered_dois(conn)
+    return [m for m in missing(conn, min_citers, None) if m.doi in gone]
+
+
 def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None = None) -> list[Acquisition]:
-    # retracted: never worth fetching; a DOI that exists nowhere: not a work at all
-    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn)
+    # retracted: never worth fetching; a DOI that exists nowhere or names a whole journal: not a work
+    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn) | crossref.serial_dois(conn)
     wanted = [m for m in missing(conn, min_citers, None) if m.doi not in gone]
     if not wanted:
         return []
@@ -183,8 +210,10 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
             kind = "book" if w.type in BOOK_TYPES else "article" if w.type in ARTICLE_TYPES else None
             if kind and w.title:
                 a.held, a.held_via = library.find(kind, w.title), "title"
-            elif w.type == "book-chapter" and w.container:
-                a.held, a.held_via = library.find("book", w.container), "book"
+            elif w.type == "book-chapter":
+                a.held, a.held_via = library.find("book", w.container) if w.container else None, "book"
+                if not a.held and w.title:   # the container may be a series ('Lecture Notes in Computer Science')
+                    a.held, a.held_via = library.whole(w.title), "title"
             if a.held:
                 (a.held_doi,) = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (a.held,)).fetchone()
             else:

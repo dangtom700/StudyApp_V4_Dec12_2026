@@ -28,7 +28,9 @@ sets) is a real work and stays.
 """
 from __future__ import annotations
 
+import html
 import json
+import re
 import sqlite3
 import urllib.parse
 from dataclasses import dataclass, field
@@ -44,6 +46,7 @@ MIN_INTERVAL = 1.0          # s between requests: well inside Crossref's public-
 FIELDS = "DOI,title,container-title,issued,author,type,is-referenced-by-count,updated-by,update-to"
 RETRACTION_FIELDS = "DOI,title,updated-by,update-to"
 RETRACTION_TYPES = frozenset({"retraction", "withdrawal", "removal"})   # not corrections, errata, concerns
+SERIAL_TYPES = frozenset({"journal", "book-series", "proceedings-series", "report-series"})   # containers, not works
 
 
 def client(min_interval: float = MIN_INTERVAL, opener=None) -> wikipedia.Client:
@@ -96,8 +99,30 @@ class LookupResult:
     requests: int = 0
 
 
+# Ti<sub>3</sub>AlC is one word: Crossref's layout white space (it holds a line break) round
+# a sub/superscript goes; a plain space ("CO<sub>2</sub> capture") stays
+_INLINE_TAG_RE = re.compile(r"(?:[ \t]*\n\s*)?</?(?:sub|sup)\b[^>]*>(?:[ \t]*\n\s*)?", re.I)
+_BREAK_RE = re.compile(r"\s*<br\s*/?>\s*", re.I)
+_TAG_RE = re.compile(r"<[^>]*>")
+_SPACE_RE = re.compile(r"\s+")
+
+
+def clean(text: str | None) -> str | None:
+    """Crossref text as plain text: entities decoded (some escaped twice: `&amp;lt;BR&amp;gt;`),
+    JATS / HTML tags dropped (a line break becomes '; '), runs of white space one space."""
+    if not text:
+        return text
+    for _ in range(3):                      # until no entity is left
+        decoded = html.unescape(text)
+        if decoded == text:
+            break
+        text = decoded
+    text = _TAG_RE.sub("", _BREAK_RE.sub("; ", _INLINE_TAG_RE.sub("", text)))
+    return _SPACE_RE.sub(" ", text).strip() or None
+
+
 def _first(values) -> str | None:
-    return next((v.strip() for v in values or [] if v and v.strip()), None)
+    return next((c for c in (clean(v) for v in values or []) if c), None)
 
 
 def _author(a: dict) -> str | None:
@@ -231,7 +256,8 @@ def works(conn: sqlite3.Connection, dois: list[str]) -> dict[str, Work]:
         for doi, found, title, container, year, type_, authors, cited_by in conn.execute(
                 "SELECT doi, found, title, container, year, type, authors, cited_by FROM crossref_works "
                 f"WHERE doi IN ({','.join('?' * len(chunk))})", chunk):
-            out[doi] = Work(doi, bool(found), title, container, year, type_, json.loads(authors or "[]"), cited_by)
+            out[doi] = Work(doi, bool(found), clean(title), clean(container), year, type_,   # cached raw before
+                            json.loads(authors or "[]"), cited_by)
     return out
 
 
@@ -306,6 +332,17 @@ def unregistered_dois(conn: sqlite3.Connection) -> set[str]:
     if not _has(conn, "doi_registry"):
         return set()
     return {d for (d,) in conn.execute("SELECT doi FROM doi_registry WHERE registered = 0")}
+
+
+def serial_dois(conn: sqlite3.Connection) -> set[str]:
+    """Cited DOIs of a whole journal or series (`10.1002/14651858`, the Cochrane Database):
+    a paper's DOI cut back to its journal's, pooling many papers. doi.org knows them, so
+    the registry check keeps them."""
+    if not _has(conn, "crossref_works"):
+        return set()
+    return {d for (d,) in conn.execute(
+        f"SELECT doi FROM crossref_works WHERE found = 1 AND type IN ({','.join('?' * len(SERIAL_TYPES))})",
+        sorted(SERIAL_TYPES))}
 
 
 def retracted_dois(conn: sqlite3.Connection) -> set[str]:

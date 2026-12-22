@@ -12,7 +12,7 @@ import pytest
 from studyapp import cli
 from studyapp.corpus import crossref
 from studyapp.corpus.doi_match import doi_records, doi_rows, learn_dois, set_owner_doi
-from studyapp.use.acquisitions import acquisitions, unregistered_missing
+from studyapp.use.acquisitions import acquisitions, serial_missing, unregistered_missing
 from studyapp.use.export_reports import export_reports
 
 ITEMS = {
@@ -106,6 +106,25 @@ def test_a_doi_with_a_comma_is_not_put_in_a_filter(v4):
     assert opener.asked == [["10.1038/nature14539"]] and r.skipped == 1
 
 
+def test_crossref_markup_and_entities_are_cleaned():
+    """Crossref titles carry JATS tags and HTML entities, once even escaped twice (seen 2026-12-21)."""
+    w = crossref.parse_item({"DOI": "10.1/X", "type": "journal-article",
+                             "title": ["Exfoliation of Ti\n        <sub>3</sub>\n        AlC\n        <sub>2</sub>"],
+                             "container-title": ["53rd Structures Conference&amp;lt;BR&amp;gt;20th Adaptive Structures"]})
+    assert w.title == "Exfoliation of Ti3AlC2"
+    assert w.container == "53rd Structures Conference; 20th Adaptive Structures"
+    assert crossref.clean("Membranes for CO<sub>2</sub> capture") == "Membranes for CO2 capture"   # a real space stays
+
+
+def test_cached_records_are_cleaned_when_read(v4):
+    """Records cached before the cleaning are cleaned on reading: nothing is asked again."""
+    v4.execute("INSERT INTO crossref_works(doi, found, title, container, type, authors, fetched_at) VALUES "
+               "('10.1/x', 1, '<scp>High‐Energy</scp>\n   <scp>PEM</scp> cells: R&amp;D', 'Materials &amp; Design', "
+               "'journal-article', '[]', 'now')")
+    w = crossref.works(v4, ["10.1/x"])["10.1/x"]
+    assert (w.title, w.container) == ("High‐Energy PEM cells: R&D", "Materials & Design")
+
+
 # --- the DOI registry: DOIs cut short in a reference list exist nowhere ----------------
 
 class FakeRegistry:
@@ -176,6 +195,37 @@ def test_cli_crossref_asks_the_registry_only_about_crossrefs_unknowns(library, s
     assert cli.main(["crossref", "--min", "3"]) == 0 and registry.asked == [EDGEPAPER]     # cached
     assert cli.main(["acquisitions", "--min", "3"]) == 0
     assert "(1 DOI that exists nowhere left off the list" in capsys.readouterr().out
+
+
+def test_a_journals_own_doi_leaves_the_list(library, tmp_path):
+    """Cochrane reviews cut back to the journal's DOI 10.1002/14651858 pooled 25 different
+    reviews; doi.org knows the journal, so the registry check kept it (2026-12-21)."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'Cochrane Database of Systematic Reviews', 'journal', '[]', 'now')", (EDGEPAPER,))
+    library.commit()
+    assert {a.doi for a in acquisitions(library, min_citers=3)} == {DEEP, FCBOOK}
+    assert [m.doi for m in serial_missing(library, 3)] == [EDGEPAPER]
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "1 DOI of a whole journal or series" in text and "Cochrane" not in text
+
+
+def test_cli_acquisitions_counts_journal_dois_left_off(library, source_paths, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'Cochrane Database of Systematic Reviews', 'journal', '[]', 'now')", (EDGEPAPER,))
+    library.commit()
+    assert cli.main(["acquisitions", "--min", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "(1 DOI of a whole journal or series left off the list" in out and EDGEPAPER not in out
+
+
+def test_report_header_counts_crossref_records_on_the_list_only(library, tmp_path):
+    """The header said '91 papers · 97 with a Crossref record': it counted the held ones too."""
+    crossref.lookup(library, [DEEP, FCBOOK], _client(FakeCrossref()))     # FCBOOK is held: listed apart
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "**2 papers** · 1 with a Crossref record" in text
 
 
 def test_report_note_counts_what_was_left_off(library, tmp_path):
@@ -305,6 +355,41 @@ def test_a_chapter_is_held_by_its_book(library):
     a = {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]
     assert (a.held, a.held_via) == ("dd" * 32, "book")
     assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held_via is None   # not looked up
+
+
+def test_a_chapter_is_held_by_a_document_of_its_whole_title(library):
+    """U-Net: Crossref names the series ('Lecture Notes in Computer Science') as the chapter's
+    container; the library has the volume under the chapter's title (2026-12-21)."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, container, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'U-Net: Convolutional Networks for Biomedical Image Segmentation', "
+                    "'Lecture Notes in Computer Science', 'book-chapter', '[]', 'now')", (DEEP,))
+    _doc(library, "dd" * 32, "book", "U-Net Convolutional Networks for Biomedical Image Segmentation")
+    library.commit()
+    a = {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]
+    assert (a.held, a.held_via) == ("dd" * 32, "title")
+
+
+def test_a_short_chapter_title_is_not_a_book(library):
+    """A handbook chapter 'Deep learning' is not the book of that name."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, container, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'Deep Learning', 'Handbook of Things', 'book-chapter', '[]', 'now')", (DEEP,))
+    _doc(library, "dd" * 32, "book", "Deep Learning")
+    library.commit()
+    assert {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP].held is None
+
+
+def test_a_footnote_mark_on_a_crossref_title_is_ignored(library):
+    """'User Acceptance of Information Technology: Toward A Unified View1' (Crossref) is the
+    library's '... Toward A Unified View'; a formula such as CO2 keeps its digit."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'User Acceptance of Information Technology: Toward A Unified View1', 'journal-article', "
+                    "'[]', 'now'), (?, 1, 'Membranes for the capture of CO2', 'journal-article', '[]', 'now')",
+                    (DEEP, EDGEPAPER))
+    _doc(library, "dd" * 32, "article", "User Acceptance of Information Technology Toward A Unified View")
+    _doc(library, "ee" * 32, "article", "Membranes for the capture of CO")
+    library.commit()
+    by = {a.doi: a for a in acquisitions(library, min_citers=3)}
+    assert by[DEEP].held == "dd" * 32 and by[EDGEPAPER].held is None
 
 
 def test_report_lists_papers_maybe_held_apart(library, tmp_path):

@@ -906,7 +906,7 @@ def cmd_acquisitions(args) -> int:
     import csv
 
     from studyapp.corpus.doi_match import doi_records
-    from studyapp.use.acquisitions import acquisitions, retracted_missing, unregistered_missing
+    from studyapp.use.acquisitions import acquisitions, retracted_missing, serial_missing, unregistered_missing
 
     conn = db.connect_readonly(load_paths().db)
     try:
@@ -914,6 +914,7 @@ def cmd_acquisitions(args) -> int:
         learned = sum(1 for r in doi_records(conn) if r.source == "crossref-title")
         retracted = len(retracted_missing(conn, args.min))
         nowhere = len(unregistered_missing(conn, args.min))
+        serial = len(serial_missing(conn, args.min))
     finally:
         conn.close()
     if retracted:
@@ -921,6 +922,9 @@ def cmd_acquisitions(args) -> int:
     if nowhere:
         print(f"({nowhere:,} DOI{' that exists' if nowhere == 1 else 's that exist'} nowhere left off the list: "
               "cut short in a reference list)")
+    if serial:
+        print(f"({serial:,} DOI{'' if serial == 1 else 's'} of a whole journal or series left off the list: "
+              "papers' DOIs cut back to their journal's)")
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)

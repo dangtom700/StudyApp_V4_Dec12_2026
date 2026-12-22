@@ -125,6 +125,18 @@ def test_most_cited_by_these_articles(library):
     assert cited[2].label == "Cached title"                         # the Crossref cache, already local
 
 
+def test_cited_works_titles_are_clean_and_journals_left_out(library):
+    """A cached Crossref title's markup goes; a journal's own DOI (papers' DOIs cut back to
+    it, as for the Cochrane reviews) is not a work to read."""
+    library.execute("UPDATE crossref_works SET title = 'Cached <i>title</i> &amp; more' WHERE doi = '10.9/cached'")
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, fetched_at) "
+                    "VALUES ('10.9/other', 1, 'A Journal', 'journal', 'now')")
+    library.commit()
+    cited = {c.doi: c for c in dossier(library, MPC).cited}
+    assert cited["10.9/cached"].label == "Cached title & more"
+    assert "10.9/other" not in cited
+
+
 def test_a_copy_of_an_article_counts_once(library):
     copy = "c1" * 32                                                # the same paper twice (one DOI): 173 such in the library
     library.execute("INSERT INTO documents(doc_id, kind, title, doi, text_status, text_source, ingested_at) "
