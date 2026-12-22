@@ -5,11 +5,14 @@ legacy/article_hashes.json     {sha256: name}          V3's map, imported once b
                                                        `studyapp import-legacy`
 New downloads get their name from `studyapp hash`. Importing is additive and
 idempotent: a map that is gone leaves the names already imported in place.
+
+A title the owner set (`meta --title`, table doc_title) wins over every name.
 """
 from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from studyapp.config import Paths
@@ -69,4 +72,32 @@ def titles(conn: sqlite3.Connection, prefer: str) -> dict[str, str]:
         name = result.get(doc_id)
         if name is None or completes(name, title):
             result[doc_id] = title
+    result.update(owner_titles(conn))           # the owner's word is last
     return result
+
+
+def owner_titles(conn: sqlite3.Connection) -> dict[str, str]:
+    """{doc_id: title} the owner set (`meta --title`). Empty before the v21 schema."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'doc_title'").fetchone():
+        return {}
+    return dict(conn.execute("SELECT doc_id, title FROM doc_title"))
+
+
+def set_owner_title(conn: sqlite3.Connection, doc_id: str, value: str) -> str | None:
+    """Set a document's title (owner data, kept by every rebuild), or "reset" to go back
+    to the one derived from its download name or PDF. Returns the title now in effect.
+    Raises ValueError for an empty title. Commits."""
+    title = " ".join(value.split())
+    if not title:
+        raise ValueError("an empty title")
+    if title.lower() == "reset":
+        conn.execute("DELETE FROM doc_title WHERE doc_id = ?", (doc_id,))
+        kind = conn.execute("SELECT kind FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        title = titles(conn, prefer="books" if kind and kind[0] == "book" else "articles").get(doc_id)
+    else:
+        conn.execute("INSERT INTO doc_title(doc_id, title, at) VALUES (?, ?, ?) ON CONFLICT(doc_id) DO UPDATE "
+                     "SET title = excluded.title, at = excluded.at",
+                     (doc_id, title, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    conn.execute("UPDATE documents SET title = ? WHERE doc_id = ?", (title, doc_id))
+    conn.commit()
+    return title

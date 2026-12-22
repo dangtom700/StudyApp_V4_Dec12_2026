@@ -592,6 +592,7 @@ def cmd_meta(args) -> int:
     from datetime import datetime, timezone
 
     from studyapp.corpus.doi_match import doi_source, set_owner_doi
+    from studyapp.ingest.names import owner_titles, set_owner_title
 
     conn = db.connect(load_paths().db)
     try:
@@ -605,8 +606,15 @@ def cmd_meta(args) -> int:
                 print(f"  warning: {other[:12]} already has this DOI (a second copy?)")
             if changed.made_article:
                 print("  now an article (was filed as a book)")
+        if args.title is not None:
+            try:
+                set_owner_title(conn, doc_id, args.title)
+            except ValueError:
+                raise SystemExit("--title: give a title, or reset (an empty title is not one)") from None
         doi, source = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()[0], \
             doi_source(conn, doc_id)
+        title = conn.execute("SELECT title FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()[0]
+        title_owned = doc_id in owner_titles(conn)
         if args.status or args.rating is not None or args.note is not None:
             if args.rating is not None and not 1 <= args.rating <= 5:
                 raise SystemExit("--rating is 1 to 5")
@@ -623,6 +631,7 @@ def cmd_meta(args) -> int:
         conn.close()
     status, rating, note, at = row or (None, None, None, None)
     print(f"{doc_id}\n  status: {status or '-'}   rating: {rating or '-'}   updated: {at or '-'}")
+    print(f"  title: {title or '-'}" + (" (set by you)" if title_owned else ""))
     if note:
         print(f"  note: {note}")
     print(f"  doi: {doi} ({source})" if doi else "  doi: none (set by you)" if source else "  doi: -")
@@ -1549,6 +1558,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--note", help="a short note")
     p.add_argument("--doi", help="a DOI the PDF doesn't show (kept across re-extraction); none: this document has "
                                  "no DOI, or undo a wrong match; reset: back to page 1's")
+    p.add_argument("--title", help="the document's title, when its download name is cut, mistyped or wrong (kept "
+                                   "by every rebuild); reset: back to the name's")
     p.set_defaults(func=cmd_meta)
 
     p = sub.add_parser("export", help="write an Obsidian vault: concept, book and article notes (M4)")

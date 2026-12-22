@@ -335,6 +335,7 @@ studyapp prompts --import-baseline DIR | --import-list PROMPT FILE   🔒 V2/V3 
 
 ```
 studyapp meta <doc> [--status unread|reading|read] [--rating 1-5] [--note TEXT] [--doi DOI|none|reset]
+              [--title TEXT|reset]
 studyapp stats
 studyapp import-legacy                          🔒 one-off V2/V3 import (done; finds nothing now)
 ```
@@ -346,6 +347,9 @@ without one:
 - reading status, ratings and notes (`meta`);
 - DOIs you set (`meta --doi`: a DOI the PDF doesn't show, kept across re-extraction; `none`: the document has
   no DOI, which also undoes a wrong match; `reset`: back to page 1's);
+- titles you set (`meta --title`: for a download name that is cut short, mistyped or wrong; it wins over the
+  name and the PDF's title field, through re-extraction and `titles --force`; `reset`: back to the name's).
+  The vault note takes the new name at the next `export`;
 - tag verdicts (`review accept|reject`) and concepts you reject;
 - manual definitions;
 - prompt ticks in the vault;

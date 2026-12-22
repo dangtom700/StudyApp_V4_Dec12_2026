@@ -117,3 +117,68 @@ def test_article_titles_complete_cut_names_and_survive_reingest(v4, source_paths
     r = fill_article_titles(v4, source_paths, force=True)
     assert r.missing_pdf == 1 and good not in [d for d, _, _ in r.completed] and title(good) == FULL
     assert v4.execute("SELECT count(*) FROM derived_titles WHERE doc_id = ?", (good,)).fetchone()[0] == 1
+
+
+# --- titles the owner sets (`meta --title`) --------------------------------------------
+
+def test_an_owner_title_survives_refresh_reextraction_and_titles_force(v4, source_paths):
+    """A cut download name ('Constrained-model-predictive-control--Stability-and-optimalit_2000_Automatic')
+    or a wrong one stays only until the owner sets the title (2026-12-21)."""
+    from studyapp.ingest.names import set_owner_title
+    from studyapp.ingest.titles import fill_article_titles
+    arts = source_paths.articles_dir
+    sha, _ = _put(arts, _pdf_with_title([_words("gamma", 300)], FULL))
+    record_name(v4, sha, "articles", CUT)
+    ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1)
+    title = lambda: v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0]  # noqa: E731
+
+    assert set_owner_title(v4, sha, "  My   own title ") == "My own title"
+    assert title() == "My own title"
+    refresh_titles(v4)
+    fill_article_titles(v4, source_paths, force=True)                    # would complete the cut name
+    ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1, force=True)
+    assert title() == "My own title"
+
+    assert set_owner_title(v4, sha, "reset") == FULL                      # back to what the library derives
+    assert title() == FULL
+
+
+def test_an_owner_title_cannot_be_empty(v4):
+    from studyapp.ingest.names import set_owner_title
+    with pytest.raises(ValueError):
+        set_owner_title(v4, "a" * 64, "   ")
+
+
+def test_an_owner_title_set_while_ingest_runs_is_kept(v4, source_paths, monkeypatch):
+    """meta takes no run lock: ingest must not write back a title from its snapshot."""
+    import studyapp.ingest.pdf as pdf
+    from studyapp.ingest.names import set_owner_title
+    arts = source_paths.articles_dir
+    sha, _ = _put(arts, _make_pdf([_words("plain", 300)]))
+    record_name(v4, sha, "articles", CUT)
+    ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1)
+    real = pdf._extract_all
+
+    def racing(*args, **kw):
+        for ex in real(*args, **kw):
+            set_owner_title(v4, sha, "Late title")
+            yield ex
+
+    monkeypatch.setattr(pdf, "_extract_all", racing)
+    ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1, force=True)
+    assert v4.execute("SELECT title FROM documents WHERE doc_id = ?", (sha,)).fetchone()[0] == "Late title"
+
+
+def test_cli_meta_title(v4, source_paths, monkeypatch, capsys):
+    from studyapp import cli
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    arts = source_paths.articles_dir
+    sha, _ = _put(arts, _make_pdf([_words("plain", 300)]))
+    record_name(v4, sha, "articles", CUT)
+    ingest_pdfs(v4, source_paths, [arts], "articles", jobs=1)
+    assert cli.main(["meta", sha[:12], "--title", "Ultrathin coatings: the full title"]) == 0
+    assert "title: Ultrathin coatings: the full title (set by you)" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="empty"):
+        cli.main(["meta", sha[:12], "--title", " "])
+    assert cli.main(["meta", sha[:12], "--title", "reset"]) == 0
+    assert f"title: {CUT.removesuffix('.pdf')}\n" in capsys.readouterr().out

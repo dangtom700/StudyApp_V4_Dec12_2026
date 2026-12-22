@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -494,10 +494,21 @@ CREATE TABLE doi_registry (
 ) WITHOUT ROWID;
 """
 
+# v21: titles the owner set (`meta --title`): a download name cut short, mistyped or
+# wrong. Owner data: never rewritten by a rebuild; names.titles() puts them first, so
+# refresh_titles() and re-extraction keep them. No FK, like doc_doi.
+SCHEMA_V21 = """
+CREATE TABLE doc_title (
+    doc_id TEXT PRIMARY KEY,
+    title  TEXT NOT NULL,
+    at     TEXT NOT NULL
+) WITHOUT ROWID;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
                          SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19,
-                         SCHEMA_V20]
+                         SCHEMA_V20, SCHEMA_V21]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

@@ -362,7 +362,9 @@ def ingest_pdfs(
                     if row == (None, "owner") else None)
             meta = {
                 "kind": "book" if corpus == "books" else kept[0] if kept else provisional_kind(page1 or doi, len(ex.pages)),
-                "title": title_of.get(ex.doc_id),
+                # the owner's title read now too: `meta --title` may have set it during the run
+                "title": (conn.execute("SELECT title FROM doc_title WHERE doc_id = ?", (ex.doc_id,)).fetchone()
+                          or (title_of.get(ex.doc_id),))[0],
                 "doi": doi,
                 "source_path": logical_prefix + ex.path.name,
             }

@@ -30,6 +30,7 @@ from pathlib import Path
 
 from studyapp.config import Paths
 from studyapp.ingest.identity import clean_title, completes, download_title, is_sha256
+from studyapp.ingest.names import owner_titles
 
 TITLE_MAX = 250
 _JUNK_RE = re.compile(r"(?i)untitled|microsoft (?:word|powerpoint)|^word - |\.(?:docx?|pdf|indd|qxd|tex|dvi)\b"
@@ -128,6 +129,7 @@ def fill_article_titles(conn: sqlite3.Connection, paths: Paths, *, force: bool =
     prefers over the cut name. Incremental: each article is read once per
     doc_text hash (stage_state 'article-title')."""
     result = ArticleTitleResult()
+    owned = owner_titles(conn)                  # the owner's title stays whatever the PDF says
     names: dict[str, str] = {}
     for doc_id, name in conn.execute("SELECT doc_id, name FROM file_names WHERE source = 'articles' ORDER BY doc_id, seq"):
         names.setdefault(doc_id, clean_title(name))
@@ -168,7 +170,7 @@ def fill_article_titles(conn: sqlite3.Connection, paths: Paths, *, force: bool =
                              (doc_id, full))
             else:                        # a full title found earlier no longer agrees (--force): back to the name
                 conn.execute("DELETE FROM derived_titles WHERE doc_id = ?", (doc_id,))
-            conn.execute("UPDATE documents SET title = ? WHERE doc_id = ?", (full or name, doc_id))
+            conn.execute("UPDATE documents SET title = ? WHERE doc_id = ?", (owned.get(doc_id) or full or name, doc_id))
             conn.execute("INSERT INTO stage_state(doc_id, stage, text_sha256) VALUES (?, ?, ?) "
                          "ON CONFLICT(doc_id, stage) DO UPDATE SET text_sha256 = excluded.text_sha256",
                          (doc_id, ARTICLE_TITLES_STAGE, marker))
