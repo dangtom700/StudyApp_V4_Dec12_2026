@@ -125,6 +125,34 @@ and the tests.
   and a book whose download name has typos (*what a waste 2_0 … to 20250*). (4) Two library documents are
   titled *Summary for Policymakers*: one is the IPCC 2023 synthesis SPM, the other a chemistry Supporting
   Information file under the wrong title.
+- **Held but still listed, again** (2026-12-22, 56 papers): (1) **a control character after a DOI**: BMJ's PRISMA
+  2020 PDF has a backspace (U+0008) after `doi:10.1136/bmj.n71` on page 1, stored with the DOI, so the paper
+  stayed #1 (47 citers) though held. `\s` matches neither control characters nor direction marks (U+200E):
+  3,604 cited DOIs ended in one (U+0008 mostly, from CRC Press books; 14 of them beside a clean twin, their
+  citers split). They only ever end a DOI, so DOIs now stop there (`CITATIONS_VERSION` 5; `crossref` re-reads
+  page 1 of a library DOI holding one). (2) **Crossref keeps the subtitle apart**: *Additive Manufacturing
+  Technologies* (3 words, too short for the book prefix rule) + *3D Printing, Rapid Prototyping, and Direct
+  Digital Manufacturing*, the library's download name; `subtitle` wasn't asked for. Now it is (v22), records
+  cached before are asked again once, and a title matches with and without it. (3) Not bugs: 18 listed papers were downloaded
+  but not yet taken in (`add articles`); the IPCC 2023 Synthesis Report is held (a 186-page book) but Crossref
+  types it `report` and titles it as a citation (*IPCC, 2023: Climate Change 2023: Synthesis Report.
+  Contribution of ...*): only `meta --doi` can link it.
+- **A ghost DOI** (2026-12-23): the list's #1, the IPCC 2013 WG1 *Summary for Policymakers*
+  (`10.1017/cbo9781107415324.004`, 34 citers), was cited by none of them: their references name other works
+  (most say "J. Chem. Inf. Model. 53(9), 1689–1699", a reference-manager catalogue error that pastes this DOI
+  onto unrelated entries). Comparing each listed work's Crossref title with its citing references' text flagged
+  ten works, but nine were genuine (titles glued in extraction, *TiO2Photocatalysis*; cut author lists; a
+  *Scientific Status Summary:* prefix; the AR6 SPM): too noisy to act on, so known ghosts are listed by hand
+  (`crossref.GHOST_DOIS`) and left off the list and the dossier, counted under *Left off*. The same check found
+  five held papers listed for a missing or wrong page-1 DOI (Jambeck's *Plastic waste* carried the previous
+  *Science* article's DOI, printed above its title), fixed with `meta --doi`. And the 2026-12-21 U-Net match
+  offered `meta --doi` with the chapter's DOI for the 801-page volume: setting it would have marked the volume
+  as the paper. A document of a chapter's title over 100 pages (`CHAPTER_PAGES`) now holds it as its book.
+  **A DOI on page 2**: reports and flagship books print it behind the cover ("Required citation: … https://
+  doi.org/…"). The library's *The State of World Fisheries and Aquaculture* **2020** was the 2022 edition
+  under a 2020 download name (cover and page 2 say 2022), and the NIST *AI RMF 1.0* held as an article; both
+  were listed. Only 8 of 10,225 DOI-less documents show a DOI on page 2, so page 2 isn't read (an article's
+  page 2 can cite other DOIs): `meta --doi` and `--title` fixed both.
 - **DOI case varies**: page-1 DOIs are stored as printed (Kluwer `10.1023/A:…`; 16 mixed-case in the library),
   learned ones lowercase. Compare `lower(doi)` everywhere (dedupe's DOI tier and `sweep` didn't before v18).
 

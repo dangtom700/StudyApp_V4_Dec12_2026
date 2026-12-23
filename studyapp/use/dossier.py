@@ -203,7 +203,8 @@ def dossier(conn: sqlite3.Connection, concept_id: int, *, per: int = PER_SETTING
                 refs[doi] = ref
     has_crossref = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'crossref_works'").fetchone()
     # retracted works: not recommended reading; a DOI that exists nowhere or names a whole journal: not a work
-    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn) | crossref.serial_dois(conn)
+    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn) | crossref.serial_dois(conn) \
+        | crossref.GHOST_DOIS
     for doi in sorted((d for d in counts if d not in gone), key=lambda d: (-counts[d], d))[:cited]:
         held = conn.execute("SELECT doc_id, title FROM documents WHERE lower(doi) = ?", (doi,)).fetchone()
         if held:

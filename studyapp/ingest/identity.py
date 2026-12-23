@@ -12,7 +12,10 @@ from pathlib import Path
 
 from studyapp.config import BOOK_MIN_PAGES
 
-DOI_RE = re.compile(r'10\.\d{4,9}/[^\s"<>,;]+')
+# A DOI ends at white space, quotes, brackets, separators, and at control or invisible
+# format characters: PDFs leave a backspace (U+0008) or a direction mark after some DOIs,
+# and `\s` matches neither (BMJ's PRISMA 2020 page 1; 3,604 cited DOIs, 2026-12-22).
+DOI_RE = re.compile(r'10\.\d{4,9}/[^\s"<>,;\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]+')
 
 # Registrant prefixes whose DOIs name a funder, a dataset or a code archive:
 # things an article cites on its first page, never the article itself.
@@ -60,7 +63,8 @@ def clean_doi(raw: str) -> str:
 
 
 def is_article_doi(doi: str) -> bool:
-    return doi.split("/", 1)[0] not in NON_ARTICLE_DOI_PREFIXES and clean_doi(doi) == doi
+    return (doi.split("/", 1)[0] not in NON_ARTICLE_DOI_PREFIXES and clean_doi(doi) == doi
+            and DOI_RE.fullmatch(doi) is not None)      # a DOI stored with a control character: misread
 
 
 def find_article_doi(text: str) -> str | None:

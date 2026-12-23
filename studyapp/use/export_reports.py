@@ -23,8 +23,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from studyapp.corpus.doi_match import DoiRecord, doi_records
-from studyapp.use.acquisitions import (Acquisition, acquisitions, retracted_missing, serial_missing,
-                                       unregistered_missing)
+from studyapp.use.acquisitions import (Acquisition, acquisitions, ghost_missing, retracted_missing,
+                                       serial_missing, unregistered_missing)
 from studyapp.use.coverage import FEW_SOURCES, FOUND_WEIGHT, SUBSTANTIVE_CHUNKS, ConceptCoverage, coverage
 from studyapp.use.queue import LISTS, MARK, QUEUE_TOP, Gap, Queue, queue, read_queue_ticks, save_ticks
 from studyapp.use.trends import BASE, RECENT, ConceptTrend, Trends, sparkline, trends
@@ -103,7 +103,8 @@ def _doi_lines(records: list[DoiRecord], doc_link) -> list[str]:
 
 
 def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, doc_link,
-                       records: list[DoiRecord], retracted: int = 0, unregistered: int = 0, serial: int = 0) -> str:
+                       records: list[DoiRecord], retracted: int = 0, unregistered: int = 0, serial: int = 0,
+                       ghost: int = 0) -> str:
     held = [a for a in items if a.held]
     items = [a for a in items if not a.held]
     looked_up = sum(1 for a in items if a.title)
@@ -127,7 +128,9 @@ def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, 
         ([f"{unregistered:,} DOI{' that exists' if unregistered == 1 else 's that exist'} nowhere (cut short in "
           "a reference list, so one stood for several different works)"] if unregistered else []) + \
         ([f"{serial:,} DOI{'' if serial == 1 else 's'} of a whole journal or series (papers' DOIs cut back to "
-          "their journal's)"] if serial else [])
+          "their journal's)"] if serial else []) + \
+        ([f"{ghost:,} DOI{'' if ghost == 1 else 's'} that reference managers attach to unrelated "
+          "references (their citers meant other works)"] if ghost else [])
     if left:
         lines += ["Left off: " + "; ".join(left) + ".", ""]
     for n, a in enumerate(items[:ACQUISITIONS_TOP], 1):
@@ -287,7 +290,7 @@ def export_reports(conn: sqlite3.Connection, vault: Path, *, min_citers: int = 5
          _acquisitions_note(wanted, min_citers, concept_link,
                             lambda d: doc_link(d) if d in docs else d[:12], doi_records(conn),
                             len(retracted_missing(conn, min_citers)), len(unregistered_missing(conn, min_citers)),
-                            len(serial_missing(conn, min_citers))),
+                            len(serial_missing(conn, min_citers)), len(ghost_missing(conn, min_citers))),
          result)
     r = trends(conn)
     _put(out_dir / "trends.md", {"report": "trends", "periods": r.periods}, _trends_note(r, concept_link), result)

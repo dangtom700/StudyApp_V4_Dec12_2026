@@ -1,6 +1,6 @@
 # StudyApp V4
 
-A local research library for a personal collection of about **24,000 PDFs** (10,000 books and 13,900
+A local research library for a personal collection of about **24,700 PDFs** (10,000 books and 14,700
 journal articles). It reads every page and learns a **concept vocabulary from the keywords authors give
 their own papers**. It then tags every ~1,000-word chunk of every book and article with those concepts.
 On top of that come full-text search with the best page for each hit, "what to read next"
@@ -97,20 +97,20 @@ The pipeline runs these stages in order: `add` → `vocab` → `profiles` → `t
 
 ## At a glance
 
-Measured on the author's library, 2026-12-05/06; the rows marked 2026-12-21 were measured again then.
+Measured on the author's library, 2026-12-05/06; rows with a later date were measured again on that date.
 
 | | |
 |---|---|
-| Documents | 23,902 (9,995 books, 13,907 articles; 2026-12-21) |
+| Documents | 24,738 (10,038 books, 14,700 articles; 2026-12-23) |
 | Pages · chunks | 3.31 M · 1.28 M (all with page spans, apart from 44 books with no PDF) |
 | Concepts | 27,300 from 45,266 keyword uses; **2,350 active**, plus 1,960 from Wikipedia |
 | Definitions | 72% of active concepts have one mined from the library (77% with Wikipedia) |
 | Tagging | 6.1 M chunk tags; article hold-out **P@5 0.248, R@10 0.655**; strong fuel-cell books found in the top 10 in 26/31 |
-| Recommendations | ~1.26 M stored pairs for 23,902 documents, built in 11.6 min (2026-12-21); ~4 ms per lookup |
+| Recommendations | ~1.31 M stored pairs for 24,738 documents (2026-12-23); built in 11.6 min for 23,902 (2026-12-21); ~4 ms per lookup |
 | Search | FTS5 over 1.28 M chunks; the index takes 2.1 GB; a query takes seconds |
-| Vault | 5,331 concept + 9,995 book + 13,907 article notes (2026-12-21); 427k links, 0 broken (2026-12-05) |
+| Vault | 5,538 concept + 10,038 book + 14,700 article notes (2026-12-23); 427k links, 0 broken (2026-12-05) |
 | Database | SQLite, ~25 GB |
-| Tests | 382 (pytest; 2026-12-21) |
+| Tests | 393 (pytest; 2026-12-23) |
 
 Long stages, with 10 workers: retagging the library takes ~16 min, and mining definitions (it rescans
 every page) ~16 min.

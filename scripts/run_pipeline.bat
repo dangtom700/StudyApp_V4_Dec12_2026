@@ -58,7 +58,7 @@ set "EXPORT_RELATED=25" & rem N recommended documents per note (read from the re
 set "EXPORT_PRUNE=1"   & rem 1: delete notes no longer generated that you did not write in
 set "DRY_RUN=0"
 set "KEEP_GOING=0"     & rem 1: carry on after a failed stage
-set "LOG=0"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
+set "LOG=1"            & rem 1: write stage output to logs\pipeline_<time>.log instead of the screen
 
 set "STAGES=articles books vocab profiles tag related fts define export prompts crossref reports evalbooks eval review stats"
 for %%S in (%STAGES%) do set "FORCE_%%S=0"

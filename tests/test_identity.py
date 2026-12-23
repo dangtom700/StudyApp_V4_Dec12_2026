@@ -41,3 +41,10 @@ def test_a_doi_cut_by_a_line_break_or_ending_in_junk_is_not_page_1s():
 ])
 def test_page1_doi_reads_arxivs_stamp_when_no_doi_is_printed(page, doi):
     assert page1_doi(page) == doi
+
+
+def test_a_control_character_ends_a_doi():
+    """BMJ's PRISMA 2020 PDF prints its DOI followed by a backspace (U+0008): stored with
+    it, the DOI never equalled the 47 citations of 10.1136/bmj.n71 (2026-12-22)."""
+    assert page1_doi("Page MJ et al. BMJ 2021;372:n71 doi:10.1136/bmj.n71\x08 Accepted") == "10.1136/bmj.n71"
+    assert page1_doi("https://doi.org/10.1016/j.x.2024.1\u200e\nIntro") == "10.1016/j.x.2024.1"   # a direction mark

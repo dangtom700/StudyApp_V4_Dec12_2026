@@ -43,10 +43,16 @@ REGISTRY_URL = "https://doi.org/api/handles/"
 REGISTRY_INTERVAL = 0.5     # s between doi.org requests (one DOI each)
 BATCH = 20
 MIN_INTERVAL = 1.0          # s between requests: well inside Crossref's public-pool limits
-FIELDS = "DOI,title,container-title,issued,author,type,is-referenced-by-count,updated-by,update-to"
+FIELDS = "DOI,title,subtitle,container-title,issued,author,type,is-referenced-by-count,updated-by,update-to"
 RETRACTION_FIELDS = "DOI,title,updated-by,update-to"
 RETRACTION_TYPES = frozenset({"retraction", "withdrawal", "removal"})   # not corrections, errata, concerns
 SERIAL_TYPES = frozenset({"journal", "book-series", "proceedings-series", "report-series"})   # containers, not works
+# Real DOIs that reference managers stamp onto unrelated references, so their citer count
+# is noise. 10.1017/cbo9781107415324.004 (IPCC 2013, WG1 Summary for Policymakers): 34
+# citers on 2026-12-23, none of whose references names it (most were stamped "J. Chem. Inf.
+# Model. 53(9), 1689-1699", a catalogue error). Found by hand: comparing a work's title with
+# its citing references flagged nine more, all genuine (glued words, cut author lists).
+GHOST_DOIS = frozenset({"10.1017/cbo9781107415324.004"})
 
 
 def client(min_interval: float = MIN_INTERVAL, opener=None) -> wikipedia.Client:
@@ -75,6 +81,7 @@ class Work:
     authors: list[str] = field(default_factory=list)
     cited_by: int | None = None
     retraction: Retraction | None = None
+    subtitle: str | None = None     # '' when it has none; None: never asked for (cached before v22)
 
 
 @dataclass
@@ -151,7 +158,7 @@ def parse_item(item: dict) -> Work:
     return Work(item["DOI"].lower(), True, _first(item.get("title")), _first(item.get("container-title")),
                 year if isinstance(year, int) else None, item.get("type"),
                 [n for n in (_author(a) for a in item.get("author") or []) if n], item.get("is-referenced-by-count"),
-                _retraction(item))
+                _retraction(item), _first(item.get("subtitle")) or "")
 
 
 def _now() -> str:
@@ -170,10 +177,10 @@ def _store_checks(conn: sqlite3.Connection, works: list[Work], now: str) -> None
 def _store(conn: sqlite3.Connection, works: list[Work]) -> None:
     now = _now()
     conn.executemany(
-        "INSERT OR REPLACE INTO crossref_works(doi, found, title, container, year, type, authors, cited_by, fetched_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [(w.doi, int(w.found), w.title, w.container, w.year, w.type, json.dumps(w.authors, ensure_ascii=False),
-          w.cited_by, now) for w in works])
+        "INSERT OR REPLACE INTO crossref_works(doi, found, title, subtitle, container, year, type, authors, cited_by, "
+        "fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(w.doi, int(w.found), w.title, w.subtitle if w.found else None, w.container, w.year, w.type,
+          json.dumps(w.authors, ensure_ascii=False), w.cited_by, now) for w in works])
     _store_checks(conn, works, now)
     conn.commit()
 
@@ -185,11 +192,12 @@ def _store_checks_only(conn: sqlite3.Connection, works: list[Work]) -> None:
 
 def lookup(conn: sqlite3.Connection, dois: list[str], api: wikipedia.Client, *, force: bool = False,
            progress=None) -> LookupResult:
-    """Ask Crossref for every DOI in `dois` not cached yet (all of them with `force`)."""
+    """Ask Crossref for every DOI in `dois` not cached yet (all of them with `force`), and
+    once more for a record cached before subtitles were asked for (v22)."""
     wanted = list(dict.fromkeys(d.lower() for d in dois))
     if not force:
-        cached = set(works(conn, wanted))
-        wanted = [d for d in wanted if d not in cached]
+        cached = works(conn, wanted)
+        wanted = [d for d in wanted if d not in cached or (cached[d].found and cached[d].subtitle is None)]
     return _run(conn, wanted, api, FIELDS, _store, progress)
 
 
@@ -253,11 +261,11 @@ def works(conn: sqlite3.Connection, dois: list[str]) -> dict[str, Work]:
     wanted = [d.lower() for d in dois]
     for i in range(0, len(wanted), 500):
         chunk = wanted[i:i + 500]
-        for doi, found, title, container, year, type_, authors, cited_by in conn.execute(
-                "SELECT doi, found, title, container, year, type, authors, cited_by FROM crossref_works "
+        for doi, found, title, container, year, type_, authors, cited_by, subtitle in conn.execute(
+                "SELECT doi, found, title, container, year, type, authors, cited_by, subtitle FROM crossref_works "
                 f"WHERE doi IN ({','.join('?' * len(chunk))})", chunk):
             out[doi] = Work(doi, bool(found), clean(title), clean(container), year, type_,   # cached raw before
-                            json.loads(authors or "[]"), cited_by)
+                            json.loads(authors or "[]"), cited_by, subtitle=clean(subtitle))
     return out
 
 

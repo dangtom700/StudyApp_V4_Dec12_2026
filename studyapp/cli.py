@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -848,6 +849,15 @@ def cmd_coverage(args) -> int:
     return 0
 
 
+_UNSHOWN_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
+def _shown(text: str) -> str:
+    """`text` fit for the terminal: control and invisible format characters escaped
+    (a DOI read with a backspace printed as 'bmj.n7 -> bmj.n71', the terminal erasing the 1)."""
+    return _UNSHOWN_RE.sub(lambda m: m.group().encode("unicode_escape").decode("ascii"), text)
+
+
 def cmd_crossref(args) -> int:
     from studyapp.corpus import crossref
     from studyapp.corpus.citations import missing
@@ -898,13 +908,13 @@ def cmd_crossref(args) -> int:
     finally:
         conn.close()
     for x in m.reread:                  # page 1 read again by today's rules (arXiv stamps, misread DOIs)
-        print(f"  page 1: {(x.title or x.doc_id)[:80]}: {x.old or 'no DOI'} -> {x.doi or 'no DOI'}")
+        print(_shown(f"  page 1: {(x.title or x.doc_id)[:80]}: {x.old or 'no DOI'} -> {x.doi or 'no DOI'}"))
     if m.reread:
         print(f"{len(m.reread):,} DOI{'' if len(m.reread) == 1 else 's'} read again from page 1")
     for x in m.learned:
-        print(f"  learned: {(x.title or x.doc_id)[:80]} -> {x.doi}")
+        print(_shown(f"  learned: {(x.title or x.doc_id)[:80]} -> {x.doi}"))
     for d, title in ambiguous:          # matches several papers: the owner decides (`meta --doi`)
-        print(f"  ambiguous: {(title or '')[:80]} ({d[:12]})")
+        print(_shown(f"  ambiguous: {(title or '')[:80]} ({d[:12]})"))
     n = len(m.learned)
     print(f"{n:,} DOI{'' if n == 1 else 's'} learned from Crossref titles"
           + (f"; {len(m.ambiguous):,} ambiguous (left alone)" if m.ambiguous else ""))
@@ -915,7 +925,8 @@ def cmd_acquisitions(args) -> int:
     import csv
 
     from studyapp.corpus.doi_match import doi_records
-    from studyapp.use.acquisitions import acquisitions, retracted_missing, serial_missing, unregistered_missing
+    from studyapp.use.acquisitions import (acquisitions, ghost_missing, retracted_missing, serial_missing,
+                                           unregistered_missing)
 
     conn = db.connect_readonly(load_paths().db)
     try:
@@ -924,6 +935,7 @@ def cmd_acquisitions(args) -> int:
         retracted = len(retracted_missing(conn, args.min))
         nowhere = len(unregistered_missing(conn, args.min))
         serial = len(serial_missing(conn, args.min))
+        ghost = len(ghost_missing(conn, args.min))
     finally:
         conn.close()
     if retracted:
@@ -934,6 +946,9 @@ def cmd_acquisitions(args) -> int:
     if serial:
         print(f"({serial:,} DOI{'' if serial == 1 else 's'} of a whole journal or series left off the list: "
               "papers' DOIs cut back to their journal's)")
+    if ghost:
+        print(f"({ghost:,} DOI{'' if ghost == 1 else 's'} that reference managers attach to unrelated references "
+              "left off the list)")
     if args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)

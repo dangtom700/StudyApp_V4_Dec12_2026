@@ -282,6 +282,25 @@ def test_learn_dois_reads_page_1_again_with_todays_rules(lib):
     assert learn_dois(lib).reread == []                                  # once
 
 
+def test_reread_drops_a_control_character_stored_with_a_page_1_doi(lib):
+    add_doc(lib, BROKEN_DOC, "The PRISMA 2020 statement\ndoi:10.1136/bmj.n71\x08\nPage MJ")
+    lib.execute("UPDATE documents SET doi = ? WHERE doc_id = ?", ("10.1136/bmj.n71\x08", BROKEN_DOC))
+    lib.commit()
+    assert [(x.old, x.doi) for x in learn_dois(lib).reread] == [("10.1136/bmj.n71\x08", "10.1136/bmj.n71")]
+    assert doi_of(lib, BROKEN_DOC) == "10.1136/bmj.n71"
+
+
+def test_cli_crossref_shows_control_characters_escaped(lib, source_paths, monkeypatch, capsys):
+    """The terminal ran the backspace in '10.1136/bmj.n71\\x08': the line read 'bmj.n7 -> bmj.n71' (2026-12-23)."""
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    add_doc(lib, BROKEN_DOC, "The PRISMA 2020 statement\ndoi:10.1136/bmj.n71\x08\nPage MJ")
+    lib.execute("UPDATE documents SET doi = ? WHERE doc_id = ?", ("10.1136/bmj.n71\x08", BROKEN_DOC))
+    lib.commit()
+    assert cli.main(["crossref", "--offline"]) == 0
+    out = capsys.readouterr().out
+    assert "10.1136/bmj.n71\\x08 -> 10.1136/bmj.n71" in out and "\x08" not in out
+
+
 def test_reread_leaves_owner_dois_and_good_page_1_dois_alone(lib):
     add_doc(lib, ARXIV_DOC, "arXiv:1706.03762v7 [cs.CL]")
     lib.execute("INSERT INTO doc_doi VALUES (?, NULL, 'owner', NULL, 'now')", (ARXIV_DOC,))     # owner: no DOI

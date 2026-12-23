@@ -249,11 +249,19 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   **acquisitions** and the dossier leave it out, and `acquisitions.md` says how many under *Left off*.
   So do they with a DOI of a **whole journal or series** (Crossref type `journal`): papers' DOIs cut back to
   their journal's, as 25 Cochrane reviews were to `10.1002/14651858`. doi.org knows those, so only the type
-  tells them apart.
+  tells them apart. And with a **ghost DOI**, a real work's DOI that reference managers paste onto unrelated
+  references (the IPCC 2013 *Summary for Policymakers*: 34 citers, none meaning it). These are listed by hand
+  in `GHOST_DOIS` (`studyapp/corpus/crossref.py`); add one there when the reference lists
+  that cite it name other works.
+- **Titles from Crossref** include the subtitle Crossref keeps apart (*Additive Manufacturing Technologies: 3D
+  Printing, …*); a *maybe in the library* match tries the title with and without it. Records cached before
+  subtitles were asked for are asked again once, on the next `crossref` (~4 minutes for ~4,000).
 - **Titles from Crossref** are shown as plain text: its markup (`Ti<sub>3</sub>`, `<scp>`) and HTML entities
   (`&amp;`) are removed when the cache is read. A *maybe in the library* match ignores a footnote mark glued to
   the end of a Crossref title (*… A Unified View1*), and a cited chapter of 4 words or more also matches a
   book or article of its whole title (U-Net's container is the series *Lecture Notes in Computer Science*).
+  One over 100 pages is the chapter's volume (the library's *U-Net …* is the 801-page MICCAI 2015 volume): it
+  is shown as *its book*, with no `meta --doi` command, as the chapter's DOI isn't the volume's.
 - `acquisitions.md` lists papers cited by at least 15 documents (`reports --min`; `acquisitions` and `crossref`
   default to 5).
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from studyapp.ingest.identity import DOI_RE, clean_doi, is_article_doi
 
 STAGE = "citations"
-CITATIONS_VERSION = 4      # part of the stage marker: bump to re-parse every document
+CITATIONS_VERSION = 5      # part of the stage marker: bump to re-parse every document
 REF_TEXT_MAX = 300
 _LOOKBACK = 400
 

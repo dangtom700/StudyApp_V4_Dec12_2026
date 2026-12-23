@@ -12,7 +12,7 @@ import pytest
 from studyapp import cli
 from studyapp.corpus import crossref
 from studyapp.corpus.doi_match import doi_records, doi_rows, learn_dois, set_owner_doi
-from studyapp.use.acquisitions import acquisitions, serial_missing, unregistered_missing
+from studyapp.use.acquisitions import acquisitions, ghost_missing, serial_missing, unregistered_missing
 from studyapp.use.export_reports import export_reports
 
 ITEMS = {
@@ -210,6 +210,18 @@ def test_a_journals_own_doi_leaves_the_list(library, tmp_path):
     assert "1 DOI of a whole journal or series" in text and "Cochrane" not in text
 
 
+def test_a_known_ghost_doi_leaves_the_list(library, tmp_path, monkeypatch):
+    """A reference manager stamped the IPCC 2013 summary's DOI onto unrelated references:
+    34 citers, none naming it (2026-12-23)."""
+    assert "10.1017/cbo9781107415324.004" in crossref.GHOST_DOIS
+    monkeypatch.setattr(crossref, "GHOST_DOIS", frozenset({EDGEPAPER}))
+    assert {a.doi for a in acquisitions(library, min_citers=3)} == {DEEP, FCBOOK}
+    assert [m.doi for m in ghost_missing(library, 3)] == [EDGEPAPER]
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "1 DOI that reference managers attach to unrelated references" in text and "10.1/edge" not in text
+
+
 def test_cli_acquisitions_counts_journal_dois_left_off(library, source_paths, monkeypatch, capsys):
     monkeypatch.setenv("V4_DB", str(source_paths.db))
     library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
@@ -218,6 +230,15 @@ def test_cli_acquisitions_counts_journal_dois_left_off(library, source_paths, mo
     assert cli.main(["acquisitions", "--min", "3"]) == 0
     out = capsys.readouterr().out
     assert "(1 DOI of a whole journal or series left off the list" in out and EDGEPAPER not in out
+
+
+def test_cli_acquisitions_counts_ghost_dois_left_off(library, source_paths, monkeypatch, capsys):
+    monkeypatch.setenv("V4_DB", str(source_paths.db))
+    monkeypatch.setattr(crossref, "GHOST_DOIS", frozenset({EDGEPAPER}))
+    assert cli.main(["acquisitions", "--min", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "(1 DOI that reference managers attach to unrelated references left off the list)" in out
+    assert EDGEPAPER not in out
 
 
 def test_report_header_counts_crossref_records_on_the_list_only(library, tmp_path):
@@ -242,9 +263,9 @@ CORE, EDGE = 1, 2                    # a concept many documents cover; one few d
 DEEP, FCBOOK, EDGEPAPER, OWNED, RARE = "10.1038/nature14539", "10.1007/978-3-662-fc", "10.1/edge", "10.1/owned", "10.1/rare"
 
 
-def _doc(conn, doc_id, kind, title, doi=None):
-    conn.execute("INSERT INTO documents(doc_id, kind, title, doi, text_status, text_source, ingested_at) "
-                 "VALUES (?, ?, ?, ?, 'ok', 'pdf', 'now')", (doc_id, kind, title, doi))
+def _doc(conn, doc_id, kind, title, doi=None, pages=None):
+    conn.execute("INSERT INTO documents(doc_id, kind, title, doi, page_count, text_status, text_source, ingested_at) "
+                 "VALUES (?, ?, ?, ?, ?, 'ok', 'pdf', 'now')", (doc_id, kind, title, doi, pages))
 
 
 @pytest.fixture
@@ -304,6 +325,44 @@ def test_maybe_in_library_matches_title_and_kind(library):
     assert by[DEEP].held is None                                         # an article is not the book of that name
 
 
+AMT = "10.1007/978-1-4939-2113-3"
+
+
+def test_lookup_stores_subtitles_and_asks_once_for_those_cached_without(v4):
+    """Crossref keeps a book's subtitle apart ('Additive Manufacturing Technologies' +
+    '3D Printing, Rapid Prototyping, and Direct Digital Manufacturing'); records cached
+    before it was asked for are asked again, once (2026-12-22)."""
+    ITEMS[AMT] = {"DOI": AMT, "title": ["Additive Manufacturing Technologies"], "type": "book",
+                  "subtitle": ["3D Printing, Rapid Prototyping, and Direct Digital Manufacturing"]}
+    try:
+        v4.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
+                   "(?, 1, 'Additive Manufacturing Technologies', 'book', '[]', 'then')", (AMT,))
+        v4.commit()
+        assert crossref.works(v4, [AMT])[AMT].subtitle is None             # never asked for
+        opener = FakeCrossref()
+        crossref.lookup(v4, [AMT, DEEP], _client(opener))
+        assert opener.asked == [[AMT, DEEP]]
+        w = crossref.works(v4, [AMT, DEEP])
+        assert w[AMT].subtitle == "3D Printing, Rapid Prototyping, and Direct Digital Manufacturing"
+        assert w[DEEP].subtitle == ""                                       # asked: it has none
+        assert crossref.lookup(v4, [AMT, DEEP], _client(opener)).asked == 0
+    finally:
+        del ITEMS[AMT]
+
+
+def test_a_book_is_held_under_its_title_and_subtitle(library):
+    library.execute("INSERT INTO crossref_works(doi, found, title, subtitle, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'Additive Manufacturing Technologies', "
+                    "'3D Printing, Rapid Prototyping, and Direct Digital Manufacturing', 'book', '[]', 'now')", (DEEP,))
+    _doc(library, "dd" * 32, "book", "Additive Manufacturing Technologies 3D Printing Rapid Prototyping and Direct "
+                                     "Digital Manufacturing 2nd Edition")
+    library.commit()
+    a = {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]
+    assert a.held == "dd" * 32
+    assert a.title == ("Additive Manufacturing Technologies: 3D Printing, Rapid Prototyping, and Direct "
+                       "Digital Manufacturing")                             # shown whole
+
+
 def test_maybe_in_library_drops_a_subtitle_on_one_side_only(library):
     """Two different books sharing a main title must not match on it (seen on the real
     library: 'Advancing cybersecurity: a comprehensive review ...' vs 'Advancing
@@ -357,16 +416,35 @@ def test_a_chapter_is_held_by_its_book(library):
     assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held_via is None   # not looked up
 
 
-def test_a_chapter_is_held_by_a_document_of_its_whole_title(library):
-    """U-Net: Crossref names the series ('Lecture Notes in Computer Science') as the chapter's
-    container; the library has the volume under the chapter's title (2026-12-21)."""
+def _unet(library, pages):
     library.execute("INSERT INTO crossref_works(doi, found, title, container, type, authors, fetched_at) VALUES "
                     "(?, 1, 'U-Net: Convolutional Networks for Biomedical Image Segmentation', "
                     "'Lecture Notes in Computer Science', 'book-chapter', '[]', 'now')", (DEEP,))
-    _doc(library, "dd" * 32, "book", "U-Net Convolutional Networks for Biomedical Image Segmentation")
+    _doc(library, "dd" * 32, "book", "U-Net Convolutional Networks for Biomedical Image Segmentation", pages=pages)
     library.commit()
-    a = {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]
+    return {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]
+
+
+def test_a_chapter_is_held_by_a_document_of_its_whole_title(library):
+    """A chapter downloaded alone: Crossref names the series ('Lecture Notes in Computer
+    Science') as its container, so only the chapter's title finds it."""
+    a = _unet(library, pages=8)
     assert (a.held, a.held_via) == ("dd" * 32, "title")
+
+
+def test_a_long_document_of_a_chapter_title_is_its_volume(library):
+    """U-Net (2026-12-23): the library's 'U-Net ...' is the whole 801-page MICCAI 2015 volume,
+    filed under the chapter it was got for. It holds the chapter like the chapter's book, and
+    the chapter's DOI must not be offered for it."""
+    a = _unet(library, pages=801)
+    assert (a.held, a.held_via) == ("dd" * 32, "book")
+
+
+def test_report_offers_no_doi_for_a_chapter_s_volume(library, tmp_path):
+    _unet(library, pages=801)
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "its book: " in text and f"--doi {DEEP}" not in text
 
 
 def test_a_short_chapter_title_is_not_a_book(library):

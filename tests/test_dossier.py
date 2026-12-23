@@ -137,6 +137,12 @@ def test_cited_works_titles_are_clean_and_journals_left_out(library):
     assert "10.9/other" not in cited
 
 
+def test_a_ghost_doi_is_not_among_the_works_cited(library, monkeypatch):
+    from studyapp.corpus import crossref
+    monkeypatch.setattr(crossref, "GHOST_DOIS", frozenset({"10.9/missing"}))
+    assert "10.9/missing" not in {c.doi for c in dossier(library, MPC).cited}
+
+
 def test_a_copy_of_an_article_counts_once(library):
     copy = "c1" * 32                                                # the same paper twice (one DOI): 173 such in the library
     library.execute("INSERT INTO documents(doc_id, kind, title, doi, text_status, text_source, ingested_at) "

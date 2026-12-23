@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -505,10 +505,17 @@ CREATE TABLE doc_title (
 ) WITHOUT ROWID;
 """
 
+# v22: Crossref's subtitle, kept apart from the title ('Additive Manufacturing
+# Technologies' + '3D Printing, Rapid Prototyping, ...'). NULL: never asked for (cached
+# before v22: `crossref` asks again, once); '': asked, none.
+SCHEMA_V22 = """
+ALTER TABLE crossref_works ADD COLUMN subtitle TEXT;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
                          SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19,
-                         SCHEMA_V20, SCHEMA_V21]
+                         SCHEMA_V20, SCHEMA_V21, SCHEMA_V22]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

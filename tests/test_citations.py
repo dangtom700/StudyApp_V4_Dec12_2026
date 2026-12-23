@@ -116,3 +116,10 @@ def test_line_starting_with_a_hyphen_continues_the_doi():
     nl = chr(10)
     assert dewrap(f"https://doi.org/10.1007/978-3 {nl}-030-13068-8_131.{nl}[32] S. Hou") == \
         f"https://doi.org/10.1007/978-3-030-13068-8_131.{nl}[32] S. Hou"
+
+
+def test_control_characters_end_a_cited_doi():
+    """3,604 cited DOIs ended in U+0008 or U+0002 (book typesetting), apart from their clean twins."""
+    found = extract_citations("[1] A. B, CRC Press (2020). https://doi.org/10.1201/9780367823412-10\x08\n"
+                              "[2] C. D, Springer. https://doi.org/10.1201/9781003633266-1\x02 more\n")
+    assert [c.doi for c in found] == ["10.1201/9780367823412-10", "10.1201/9781003633266-1"]

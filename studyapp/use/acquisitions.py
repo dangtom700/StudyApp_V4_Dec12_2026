@@ -26,7 +26,9 @@ a paper can be held without `missing` knowing. `held_via`:
   A footnote mark glued to the end of a Crossref title ('... A Unified View1') is
   ignored. A chapter whose book isn't found may be a document of its whole title
   (CHAPTER_WORDS words at least): U-Net's container is the series 'Lecture Notes
-  in Computer Science', and the library has the volume under the chapter's title.
+  in Computer Science'. A document of the chapter's title longer than CHAPTER_PAGES
+  is the volume, filed under the chapter it was got for (the library's 'U-Net ...'
+  is the 801-page MICCAI 2015 volume): it holds the chapter as "book".
 - "book": a cited chapter whose book is in the library (the owner downloaded a
   book twice for a chapter on the list; dedupe deleted it both times).
 
@@ -51,6 +53,7 @@ from studyapp.use.display import display_title
 
 CITER_FLOOR = 0.25          # what a citer with no central concept still counts
 TOP_CONCEPTS = 5            # a citing document's concepts that make up its centrality
+CHAPTER_PAGES = 100         # a document of a chapter's title longer than this is its volume
 SHARED = 3                  # concepts shown per paper (held by >= 2 of its citers)
 BOOK_TYPES = {"book", "monograph", "edited-book", "reference-book", "book-set"}
 ARTICLE_TYPES = {"journal-article", "proceedings-article"}
@@ -169,9 +172,19 @@ def serial_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
     return [m for m in missing(conn, min_citers, None) if m.doi in gone]
 
 
+def ghost_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
+    """The cited DOIs left off the list because reference managers attach them to
+    unrelated references (`crossref.GHOST_DOIS`)."""
+    gone = crossref.GHOST_DOIS - crossref.retracted_dois(conn) - crossref.unregistered_dois(conn) \
+        - crossref.serial_dois(conn)
+    return [m for m in missing(conn, min_citers, None) if m.doi in gone]
+
+
 def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None = None) -> list[Acquisition]:
-    # retracted: never worth fetching; a DOI that exists nowhere or names a whole journal: not a work
-    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn) | crossref.serial_dois(conn)
+    # retracted: never worth fetching; a DOI that exists nowhere or names a whole journal: not a
+    # work; a ghost: its citers meant other works
+    gone = crossref.retracted_dois(conn) | crossref.unregistered_dois(conn) | crossref.serial_dois(conn) \
+        | crossref.GHOST_DOIS
     wanted = [m for m in missing(conn, min_citers, None) if m.doi not in gone]
     if not wanted:
         return []
@@ -205,15 +218,21 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
         a.thin = [cov[c].label for c in a.concept_ids if "no-book" in cov[c].flags]
         w = records.get(m.doi)
         if w and w.found:
+            # the title with its subtitle (Crossref keeps them apart), then without: a library
+            # name may carry either
+            titles = [t for t in (f"{w.title}: {w.subtitle}" if w.title and w.subtitle else None, w.title) if t]
             a.title, a.container, a.year, a.type, a.authors, a.cited_by = (
-                w.title, w.container, w.year, w.type, w.authors, w.cited_by)
+                titles[0] if titles else None, w.container, w.year, w.type, w.authors, w.cited_by)
             kind = "book" if w.type in BOOK_TYPES else "article" if w.type in ARTICLE_TYPES else None
-            if kind and w.title:
-                a.held, a.held_via = library.find(kind, w.title), "title"
+            if kind and titles:
+                a.held, a.held_via = next(filter(None, (library.find(kind, t) for t in titles)), None), "title"
             elif w.type == "book-chapter":
                 a.held, a.held_via = library.find("book", w.container) if w.container else None, "book"
-                if not a.held and w.title:   # the container may be a series ('Lecture Notes in Computer Science')
-                    a.held, a.held_via = library.whole(w.title), "title"
+                if not a.held and titles:    # the container may be a series ('Lecture Notes in Computer Science')
+                    a.held, a.held_via = next(filter(None, (library.whole(t) for t in titles)), None), "title"
+                    if a.held and (conn.execute("SELECT page_count FROM documents WHERE doc_id = ?", (a.held,))
+                                   .fetchone()[0] or 0) > CHAPTER_PAGES:
+                        a.held_via = "book"      # the volume, filed under the chapter it was got for
             if a.held:
                 (a.held_doi,) = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (a.held,)).fetchone()
             else:
