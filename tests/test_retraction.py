@@ -68,6 +68,8 @@ def api(opener):
     "RETRACTED ARTICLE: Artificial intelligence-based solutions for climate change: a review",
     "Retraction Note: Deep learning for fault diagnosis",
     "WITHDRAWN: Some paper",
+    "Withdrawal notice to: \u2018Real-time carbon footprint assessment based on energy consumption\u2019",
+    "Withdrawal-notice-to--Real-time-carbon-footprint-assessm_2024_Renewable-and.pdf",
 ])
 def test_names_and_titles_that_say_retracted(name):
     assert rt.offline_signal(names=(name,)) == "name"
@@ -88,6 +90,7 @@ def test_page_stamps():
     notice = "Applied Energy 286 (2021) 116312\nAvailable online 22 January 2021\nRetraction notice\nRetraction notice to ..."
     assert rt.offline_signal(pages=[notice]) == "stamp"
     assert rt.offline_signal(pages=["Energy 219 (2021) 1\nSome title\n", "text\nRETRACTED\nmore text"]) == "stamp"
+    assert rt.offline_signal(pages=["Energy Reviews 192 (2024) 114555\nWithdrawal notice to: \u2018Real-time"]) == "stamp"
     assert rt.offline_signal(pages=["RETRACTED: Yearly performance of a hybrid PV"]) == "stamp"
     body = ("A hybrid framework\nthe plunger is at a retracted position\nbetween its extended and retracted states\n"
             "see Retraction Watch\n")

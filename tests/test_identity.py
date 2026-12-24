@@ -48,3 +48,30 @@ def test_a_control_character_ends_a_doi():
     it, the DOI never equalled the 47 citations of 10.1136/bmj.n71 (2026-12-22)."""
     assert page1_doi("Page MJ et al. BMJ 2021;372:n71 doi:10.1136/bmj.n71\x08 Accepted") == "10.1136/bmj.n71"
     assert page1_doi("https://doi.org/10.1016/j.x.2024.1\u200e\nIntro") == "10.1016/j.x.2024.1"   # a direction mark
+
+
+ORIGINAL = "DOI of original article: https://doi.org/10.1016/j.energy.2025.139704."
+
+
+@pytest.mark.parametrize("page, doi", [
+    (f"Erratum to 'X'\n{ORIGINAL}\n* Corresponding\nhttps://doi.org/10.1016/j.energy.2025.139808\n", "10.1016/j.energy.2025.139808"),
+    # older notices print their own DOI first
+    ("doi:10.1016/j.marpolbul.2011.06.025\nDOI of original article: 10.1016/j.marpolbul.2011.01.033\n", "10.1016/j.marpolbul.2011.06.025"),
+    # the original's DOI printed twice, in another case
+    (f"[Energy, DOI: 10.1016/J.ENERGY.2025.139704]\n{ORIGINAL}\nhttps://doi.org/10.1016/j.energy.2025.139808", "10.1016/j.energy.2025.139808"),
+    # a reference quoted in the notice is another publisher's
+    (f"https://doi.org/10.48550/arXiv.2310.01728.\n{ORIGINAL}\nhttps://doi.org/10.1016/j.energy.2025.139808", "10.1016/j.energy.2025.139808"),
+    (f"Erratum\n{ORIGINAL}\n", None),                  # its own DOI isn't printed: none, never the original's
+])
+def test_a_notice_does_not_take_the_original_articles_doi(page, doi):
+    assert find_article_doi(page) == doi
+
+
+@pytest.mark.parametrize("title, notice", [
+    ("Corrigendum to \u201cDesign of X\u201d", True), ("Erratum-to--Low-energy-Earth-Moon_2026_Adv.pdf", True),
+    ("Withdrawal notice to: \u2018X\u2019", True), ("Publisher Correction: Deep learning", True), ("Correction to: X", True),
+    ("Correction for bias in small samples", False), ("Error correction codes", False), ("Deep learning", False),
+])
+def test_is_notice(title, notice):
+    from studyapp.ingest.identity import is_notice
+    assert is_notice(title) is notice

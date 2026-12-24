@@ -67,14 +67,45 @@ def is_article_doi(doi: str) -> bool:
             and DOI_RE.fullmatch(doi) is not None)      # a DOI stored with a control character: misread
 
 
+# Elsevier's corrigenda, errata, withdrawal notices, comments and republished papers name
+# the paper they belong to: `DOI of original article: https://doi.org/10.1016/...`.
+ORIGINAL_ARTICLE = "DOI of original article"
+_ORIGINAL_DOI_RE = re.compile(ORIGINAL_ARTICLE + r":?\s*(?:https?://(?:dx\.)?doi\.org/|doi:)?\s*(" + DOI_RE.pattern + ")", re.I)
+
+_NOTICE_RE = re.compile(
+    r"^\W*(?:(?:corrigend(?:um|a)|errat(?:um|a)|addendum)\b(?:\W+(?:to|for)\b|\W*:|\W*$)"
+    r"|(?:(?:author|publisher)\W?s?\W+)?correction(?:\W+to\b|\W*:)"
+    r"|(?:withdrawal|retraction)\W+not(?:e|ice)\b)", re.I)
+
+
+def is_notice(title: str | None) -> bool:
+    """Does a title or download name say this is a notice about another paper (a
+    corrigendum, erratum, withdrawal...) rather than the paper itself?"""
+    return bool(title and _NOTICE_RE.match(title))
+
+
+def original_dois(text: str) -> set[str]:
+    """The DOIs (lowercase) that `text` marks as the original article's."""
+    return {clean_doi(m.group(1)).lower() for m in _ORIGINAL_DOI_RE.finditer(text)}
+
+
 def find_article_doi(text: str) -> str | None:
     """The first DOI in `text` that can name an article, or None. A DOI cut short by a
     line break (`10.1016/j.jbusres.` then `2026.116609` on the next line) is passed over:
-    it names no paper, or every paper of a journal."""
+    it names no paper, or every paper of a journal.
+
+    Where a DOI is marked as the original article's, the document's own is another one of
+    the same registrant (before the marker or after it; a notice may quote other DOIs too).
+    None if there is none: with the original's DOI, a corrigendum stood for the paper, and
+    dedupe deleted the paper as its copy (2026-12-19)."""
     from studyapp.corpus.citations import is_stub          # here: citations imports this module
 
+    originals = original_dois(text)
+    registrants = {d.split("/", 1)[0] for d in originals}
     for match in DOI_RE.finditer(text):
         doi = clean_doi(match.group(0))
+        if originals and (doi.lower() in originals or doi.split("/", 1)[0] not in registrants):
+            continue
         if is_article_doi(doi) and not is_stub(doi.lower()):
             return doi
     return None

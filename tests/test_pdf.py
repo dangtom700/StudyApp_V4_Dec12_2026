@@ -250,3 +250,14 @@ def test_a_worker_that_dies_starting_fails_each_file_not_the_run(tmp_path):
     out = list(_extract_all(files, jobs=2, window=2, verify_hash=False, work=_DiesWhenUnpickled(), timeout=20))
     assert [r.path.stem for r in out] == ["a", "b"]
     assert {r.error for r in out} == {"the extractor crashed on this file (its worker process died)"}
+
+
+def test_a_file_moved_to_a_drive_with_2_second_timestamps_is_unchanged(v4, source_paths, article):
+    """exFAT rounds the modification time: books moved to the archive were extracted again (2026-12-24)."""
+    _, path = article
+    _ingest(v4, source_paths)
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_999_999_900))
+    assert _ingest(v4, source_paths).unchanged == 1
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 3 * 10**9))
+    assert _ingest(v4, source_paths).extracted == 1

@@ -309,3 +309,13 @@ def test_reread_leaves_owner_dois_and_good_page_1_dois_alone(lib):
     lib.commit()
     assert learn_dois(lib).reread == []
     assert doi_of(lib, ARXIV_DOC) is None and doi_of(lib, BROKEN_DOC) == "10.1016/j.x.2024.1"
+
+
+@pytest.mark.parametrize("stored", ["10.1016/j.x.2024.1", "10.48550/arXiv.2310.01728"])   # the original's; a reference's
+def test_reread_gives_a_notice_its_own_doi(lib, stored):
+    add_doc(lib, BROKEN_DOC, "Corrigendum to X\nhttps://doi.org/10.48550/arXiv.2310.01728.\nDOI of original article: https://doi.org/10.1016/j.x.2024.1.\n"
+                             "https://doi.org/10.1016/j.x.2025.2\nReceived")
+    lib.execute("UPDATE documents SET doi = ? WHERE doc_id = ?", (stored, BROKEN_DOC))
+    lib.commit()
+    assert [(x.old, x.doi) for x in learn_dois(lib).reread] == [(stored, "10.1016/j.x.2025.2")]
+    assert learn_dois(lib).reread == []

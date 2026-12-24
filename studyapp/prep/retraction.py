@@ -15,9 +15,10 @@ without them:
 
 Signals, cheapest first:
   known     the download name or the bytes (sha256) were kept out before
-  name      a download name starts with RETRACTED / WITHDRAWN / Retraction notice
+  name      a download name starts with RETRACTED / WITHDRAWN / Retraction notice /
+            Withdrawal notice
   title     so does the title (documents.title, or an incoming PDF's metadata title)
-  stamp     page 1 opens with "Retraction notice" or "RETRACTED", or a line of
+  stamp     page 1 opens with "Retraction notice", "Withdrawal notice" or "RETRACTED", or a line of
             page 1-2 is exactly RETRACTED (Elsevier's watermark). Case matters:
             "the plunger is at a retracted position" is not a stamp.
   crossref  Crossref flags the DOI. For a library document, or an incoming file,
@@ -56,10 +57,10 @@ TITLE_AGREE = 0.8           # share of our title's words that Crossref's title m
 
 # Names and titles: the publishers' prefixes. RETRACTED / RETRACTION / WITHDRAWN only in
 # capitals (a book may be called "Withdrawn ..."), "Retraction notice/note" in any case.
-_NAME_RE = re.compile(r"^\s*(?:RETRACTED\b|RETRACTION\b|WITHDRAWN\b|(?i:retraction[\s_:-]+not(?:e|ice)\b))")
-_HEAD_RE = re.compile(r"^\s*(?:(?i:retraction[\s:-]+not(?:e|ice)\b)|RETRACTED\b)", re.M)
+_NAME_RE = re.compile(r"^\s*(?:RETRACTED\b|RETRACTION\b|WITHDRAWN\b|(?i:(?:retraction|withdrawal)[\s_:-]+not(?:e|ice)\b))")
+_HEAD_RE = re.compile(r"^\s*(?:(?i:(?:retraction|withdrawal)[\s:-]+not(?:e|ice)\b)|RETRACTED\b)", re.M)
 _WATERMARK_RE = re.compile(r"^\s*RETRACTED\s*$", re.M)
-_PREFIX_RE = re.compile(r"^\s*(?:retracted(?: article)?|withdrawn|retraction(?:[\s_-]+notice|[\s_-]+note)?"
+_PREFIX_RE = re.compile(r"^\s*(?:retracted(?: article)?|withdrawn|withdrawal[\s_-]+notice(?:[\s_-]+to)?|retraction(?:[\s_-]+notice|[\s_-]+note)?"
                         r"(?:[\s_-]+to)?)\b[\s:_\-\u2013\u2014\"'\u201c\u201d]*", re.I)
 _WORD_RE = re.compile(r"[0-9a-z]+")
 

@@ -215,3 +215,26 @@ def test_sweep_groups_dois_differing_in_case(v4, source_paths, library):
     ingest_pdfs(v4, source_paths, [library["folder"]], "articles", jobs=1)
     groups = {g.tier: g for g in sweep(v4)}
     assert sorted([groups["doi"].keeper, *groups["doi"].others]) == sorted([library["a"], sha])
+
+
+def test_dedupe_never_deletes_a_paper_as_a_copy_of_its_corrigendum(v4, source_paths, library):
+    """2026-12-19: a paper was deleted because its corrigendum, held, carried its DOI."""
+    folder, a = library["folder"], library["a"]
+    v4.execute("UPDATE documents SET title = 'Corrigendum to \u201cAlpha\u201d' WHERE doc_id = ?", (a,))
+    record_name(v4, a, "articles", "Alpha-study_2026_Energy.pdf")       # the deleted copy's name, recorded then
+    v4.commit()
+    (folder / "Alpha-study_2026_Energy.pdf").write_bytes(_make_pdf([f"doi:{DOI} " + _words("paper", 500)]))
+    (folder / "Corrigendum-to--Alpha_2026_Energy.pdf").write_bytes(_make_pdf([f"doi:{DOI} " + _words("again", 500)]))
+    r = dedupe(v4, folder, "articles")
+    assert _decisions(r) == {"Corrigendum-to--Alpha_2026_Energy.pdf": ("doi", a)}
+    assert (folder / "Alpha-study_2026_Energy.pdf").exists()
+
+
+def test_dedupe_finds_the_paper_when_a_notice_shares_its_doi(v4, source_paths, library):
+    folder, a, b = library["folder"], library["a"], library["b"]
+    first, second = sorted((a, b))
+    v4.execute("UPDATE documents SET doi = ?", (DOI,))
+    v4.execute("UPDATE documents SET title = 'Erratum to X' WHERE doc_id = ?", (first,))
+    v4.commit()
+    (folder / "X again.pdf").write_bytes(_make_pdf([f"doi:{DOI} " + _words("paper", 500)]))
+    assert _decisions(dedupe(v4, folder, "articles")) == {"X again.pdf": ("doi", second)}

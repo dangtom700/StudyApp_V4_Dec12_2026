@@ -122,7 +122,7 @@ studyapp sweep                                                         🔒 repo
 - **retractions** (`add`'s first step, or `retracted` alone) keeps retracted papers and retraction notices out
   of the library, so nothing downstream (vocabulary, definitions, tags, recommendations, the vault) learns from
   them. A paper counts as retracted when its download name or title starts with `RETRACTED`, `WITHDRAWN` or
-  `Retraction notice`, when page 1 opens with such a heading or carries the `RETRACTED` watermark, or when
+  `Retraction notice` or `Withdrawal notice`, when page 1 opens with such a heading or carries the `RETRACTED` watermark, or when
   Crossref lists a retraction, withdrawal or removal for its DOI (from the publisher or Retraction Watch;
   errata and expressions of concern don't count). Crossref's flag is acted on only when the document's title
   agrees with Crossref's title for that DOI; otherwise it is printed as *title disagrees* and left alone.
@@ -267,7 +267,7 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
   print none, Science Advances prints it on the last page). An arXiv PDF gets arXiv's DOI from the
   `arXiv:1706.03762v7 [cs.CL]` stamp in its margin; `crossref` also reads page 1 again, once, for articles
-  ingested before a page-1 rule changed (no DOI, or a misread one such as `10.1115/1.1648308#`) and prints
+  ingested before a page-1 rule changed (no DOI, the DOI marked `DOI of original article` in a corrigendum, or a misread one such as `10.1115/1.1648308#`) and prints
   each change as `page 1: … -> …`. After the lookup, `crossref`
   (with `--offline` too) gives a DOI-less article the DOI of a listed paper whose title fills whole lines near
   the top of its page 1 and whose first author's surname is on that page; it then leaves the list, and

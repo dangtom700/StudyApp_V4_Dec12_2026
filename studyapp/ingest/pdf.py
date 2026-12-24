@@ -45,6 +45,8 @@ from studyapp.text import text_status
 
 EXTRACT_VERSION = 1   # bump when extraction or cleaning changes: forces re-extraction
 PAGE_SEP = "\f"       # form feed, the conventional page break; never occurs inside a page
+# exFAT and FAT (the book archive) keep modification times in 2-second steps, so moving a file there changes its mtime.
+MTIME_SLACK_NS = 2 * 10**9
 DEFAULT_BATCH = 100
 PDF_TIMEOUT = 600.0         # s per file; books average ~1 s. A file past this is reported failed, not waited on
 
@@ -282,6 +284,13 @@ def _list_pdfs(folders: list[Path], result: IngestResult) -> list[Path]:
     return [found[s] for s in sorted(found)]
 
 
+def _same_stamp(stored: tuple, st: os.stat_result) -> bool:
+    """Is the file as it was at extraction (size, mtime, version of the extractor)?"""
+    size, mtime_ns, version = stored
+    return (version == EXTRACT_VERSION and size == st.st_size and mtime_ns is not None
+            and abs(st.st_mtime_ns - mtime_ns) <= MTIME_SLACK_NS)
+
+
 def ingest_pdfs(
     conn: sqlite3.Connection,
     paths: Paths,
@@ -336,7 +345,7 @@ def ingest_pdfs(
             result.in_other_corpus += 1
             continue
         st = f.stat()
-        if not force and row and tuple(row[1:]) == (st.st_size, st.st_mtime_ns, EXTRACT_VERSION):
+        if not force and row and _same_stamp(row[1:], st):
             result.unchanged += 1
         else:
             todo.append(f)

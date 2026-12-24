@@ -153,6 +153,18 @@ and the tests.
   under a 2020 download name (cover and page 2 say 2022), and the NIST *AI RMF 1.0* held as an article; both
   were listed. Only 8 of 10,225 DOI-less documents show a DOI on page 2, so page 2 isn't read (an article's
   page 2 can cite other DOIs): `meta --doi` and `--title` fixed both.
+- **A notice prints the original paper's DOI, often first** (2026-12-24): Elsevier's corrigenda, errata, withdrawal
+  notices and comments carry `DOI of original article: https://doi.org/…`, and page-1 extraction took it. 56 of the
+  60 articles with that marker held a wrong DOI, 17 of them full *European Journal of Control* papers whose
+  "original article" is a *Publisher's Note*. Valid DOIs, so no format check saw it; comparing library titles with
+  Crossref's for the same DOI did. The cost: on 2026-12-19 dedupe deleted *Synthesis and investigation of catalytic
+  HER/OER performances of Al2SSe…* as a copy of its corrigendum. Now the marked DOI is excluded and the document's
+  own is another of the same registrant (2011–2021 notices print theirs before the marker, later ones after it;
+  a notice can also quote a reference's DOI), `crossref` re-reads such pages, and dedupe never matches a paper with a
+  notice (`identity.is_notice`) by name, DOI or fuzzy text. Papers that quote another DOI on page 1 without the
+  marker are still misread (2 found, plus a comment quoting its references: `meta --doi`).
+- **exFAT keeps modification times in 2-second steps** (2026-12-24): books moved to `D:\` looked changed and were
+  extracted and indexed again on the next `add books` (39 that day). `ingest` allows 2 s of difference at equal size.
 - **DOI case varies**: page-1 DOIs are stored as printed (Kluwer `10.1023/A:…`; 16 mixed-case in the library),
   learned ones lowercase. Compare `lower(doi)` everywhere (dedupe's DOI tier and `sweep` didn't before v18).
 

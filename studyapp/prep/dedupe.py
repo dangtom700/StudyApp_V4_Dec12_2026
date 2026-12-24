@@ -24,6 +24,10 @@ text-fuzzy) are overruled when both files carry a DOI and the DOIs differ: two
 papers whose download names were cut to the same ~60 characters, or two
 papers on one template. (All 171 filename-tier duplicates of the 2026-12-06
 run had the same DOI as their keeper.)
+
+A paper is never a duplicate of a notice about it (corrigendum, erratum, withdrawal), nor
+the notice of the paper: such a pair is passed over by the filename, doi and text-fuzzy
+tiers. A corrigendum that carried its paper's DOI had the paper deleted (2026-12-19).
 """
 from __future__ import annotations
 
@@ -31,7 +35,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from studyapp.ingest.identity import find_article_doi
+from studyapp.ingest.identity import find_article_doi, is_notice
 from studyapp.ingest.pdf import PAGE_SEP, clean_page
 from studyapp.prep import fingerprint as fp
 from studyapp.prep.common import incoming_pdfs, now, record_name, sha256_file
@@ -102,17 +106,24 @@ def _other_doi(conn: sqlite3.Connection, inc: Incoming, doc_id: str) -> bool:
     return bool(row and row[0]) and row[0].lower() != inc.doi.lower()
 
 
+def _other_paper(conn: sqlite3.Connection, inc: Incoming, doc_id: str) -> bool:
+    """Is one of the two a notice about a paper (by its title or download name), the other not?"""
+    row = conn.execute("SELECT title FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    return is_notice(row and row[0]) != is_notice(inc.path.name)
+
+
 def _match(conn: sqlite3.Connection, inc: Incoming, threshold: float) -> tuple[str, str, float] | None:
     one = lambda sql, *a: conn.execute(sql, a).fetchone()  # noqa: E731
     if one("SELECT 1 FROM documents WHERE doc_id = ?", inc.sha256):
         return inc.sha256, "sha256", 1.0
     row = one("SELECT doc_id FROM file_names WHERE name = ? AND doc_id IN (SELECT doc_id FROM documents)", inc.path.name)
-    if row and not _other_doi(conn, inc, row[0]):
+    if row and not _other_doi(conn, inc, row[0]) and not _other_paper(conn, inc, row[0]):
         return row[0], "filename", 1.0
     if inc.doi:
-        row = one("SELECT doc_id FROM documents WHERE lower(doi) = lower(?) ORDER BY doc_id", inc.doi)
-        if row:
-            return row[0], "doi", 1.0
+        for (doc_id,) in conn.execute("SELECT doc_id FROM documents WHERE lower(doi) = lower(?) ORDER BY doc_id",
+                                      (inc.doi,)).fetchall():
+            if not _other_paper(conn, inc, doc_id):
+                return doc_id, "doi", 1.0
     if inc.canon_sha:
         row = one("SELECT doc_id FROM doc_fingerprints WHERE canon_sha = ? ORDER BY doc_id", inc.canon_sha)
         if row:
@@ -128,7 +139,8 @@ def _match(conn: sqlite3.Connection, inc: Incoming, threshold: float) -> tuple[s
                 score = fp.jaccard(mine, fp.library_sketch(conn, doc_id))
                 if score > best:
                     best, best_doc = score, doc_id
-            if best_doc and best >= threshold and not _other_doi(conn, inc, best_doc):
+            if (best_doc and best >= threshold and not _other_doi(conn, inc, best_doc)
+                    and not _other_paper(conn, inc, best_doc)):
                 return best_doc, "text-fuzzy", round(best, 4)
     return None
 

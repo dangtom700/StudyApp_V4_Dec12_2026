@@ -9,7 +9,8 @@ on the acquisition list, which drops a paper only when a library document holds 
 Page 1 is read again (`reread_page1`, run first by `learn_dois`) for the articles whose
 DOI today's rules would read differently: those with none (the arXiv stamp was not read
 before 2026-12-19) and those with a DOI now known to be misread (`10.1115/1.1648308#`,
-`10.1016/j.mat-` cut by a line break). Re-extracting the library for it would take hours.
+`10.1016/j.mat-` cut by a line break; a notice holding the DOI its page 1 marks as the
+original article's, 2026-12-24). Re-extracting the library for it would take hours.
 
 `doc_doi` (schema v18) records the DOIs from elsewhere. The effective DOI, copied into
 documents.doi so that every reader of that column sees it, is by precedence:
@@ -102,11 +103,15 @@ def _misread(doi: str) -> bool:
 def reread_page1(conn: sqlite3.Connection) -> list[Reread]:
     """Give each article that has no doc_doi row the DOI page 1 shows by today's rules
     (identity.page1_doi), when it has none or a misread one. Commits per document."""
-    from studyapp.ingest.identity import page1_doi
+    from studyapp.ingest.identity import ORIGINAL_ARTICLE, page1_doi
 
+    marked = {d for (d,) in conn.execute(      # pages naming another article's DOI beside their own
+        "SELECT d.doc_id FROM documents d JOIN pages p ON p.doc_id = d.doc_id AND p.page_no = 1 "
+        "WHERE d.kind = 'article' AND p.text LIKE ?", (f"%{ORIGINAL_ARTICLE}%",))}
     todo = [(d, doi, title) for d, doi, title in conn.execute(
         "SELECT doc_id, doi, title FROM documents WHERE kind = 'article' AND text_status = 'ok' "
-        "AND doc_id NOT IN (SELECT doc_id FROM doc_doi) ORDER BY doc_id") if doi is None or _misread(doi)]
+        "AND doc_id NOT IN (SELECT doc_id FROM doc_doi) ORDER BY doc_id") 
+            if doi is None or d in marked or _misread(doi)]
     out = []
     for doc_id, old, title in todo:
         row = conn.execute("SELECT text FROM pages WHERE doc_id = ? AND page_no = 1", (doc_id,)).fetchone()
