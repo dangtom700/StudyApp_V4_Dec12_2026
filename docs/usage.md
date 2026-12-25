@@ -131,8 +131,9 @@ studyapp sweep                                                         🔒 repo
   once (the first run asks about every library DOI: ~10 minutes), and asked again after 90 days, 2,000 a run,
   to catch later retractions. `--offline` asks nothing; `--force` asks about every DOI again. `retracted` also
   rebuilds the vectors when it removed something.
-- **dedupe** compares each incoming file with the whole library in tiers: SHA-256 → file name → DOI →
-  text hash → fuzzy text match. A file-name or fuzzy match is overruled when the two DOIs differ.
+- **dedupe** compares each incoming file with the whole library in tiers: SHA-256 (also of the
+  file a document was compressed from) → file name → DOI → original size and page count, if the title or text
+  agrees too → text hash → fuzzy text match. A file-name, size or fuzzy match is overruled when the two DOIs differ.
 - **compress** never compresses a file twice (a ledger is kept in the DB). `--library` also compresses
   library files never compressed before. `--force` ignores the ledger: it's lossy, so images degrade on
   every pass.
@@ -151,7 +152,7 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents c
 
 ```
 studyapp coverage [--top 30] [--flag F] [--csv FILE]   concepts with high demand and few substantive sources
-studyapp reports [--vault DIR] [--min 15]       🔒 notes/reports/: coverage, acquisitions, trends and the reading queue, linked to the concept notes
+studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage, acquisitions, trends and the reading queue, linked to the concept notes
 ```
 
 - **coverage** ranks every active concept by *demand* (articles whose authors chose it as a keyword)
@@ -262,8 +263,9 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   book or article of its whole title (U-Net's container is the series *Lecture Notes in Computer Science*).
   One over 100 pages is the chapter's volume (the library's *U-Net …* is the 801-page MICCAI 2015 volume): it
   is shown as *its book*, with no `meta --doi` command, as the chapter's DOI isn't the volume's.
-- `acquisitions.md` lists papers cited by at least 15 documents (`reports --min`; `acquisitions` and `crossref`
-  default to 5).
+- `acquisitions.md` lists papers cited by at least 5 documents (`reports --min`, the same default as `acquisitions`
+  and `crossref`), the top 200 in full. A paper Crossref has no record of (arXiv, EU reports) is *maybe in
+  the library* when two references citing it give the whole title of an article you have.
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
   print none, Science Advances prints it on the last page). An arXiv PDF gets arXiv's DOI from the
   `arXiv:1706.03762v7 [cs.CL]` stamp in its margin; `crossref` also reads page 1 again, once, for articles

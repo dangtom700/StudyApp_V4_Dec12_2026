@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -512,10 +512,22 @@ SCHEMA_V22 = """
 ALTER TABLE crossref_works ADD COLUMN subtitle TEXT;
 """
 
+# v23: the SHA-256 a compressed file had as downloaded. Its doc_id is the hash of the
+# compressed bytes, so without this a second download of it matches nothing exactly.
+# `file` is its name in the folder, re-keyed by `hash` like compression_log's.
+SCHEMA_V23 = """
+CREATE TABLE original_files (
+    sha256 TEXT PRIMARY KEY,
+    file   TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX original_files_file ON original_files(file);
+CREATE INDEX compression_log_in_bytes ON compression_log(in_bytes);
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
                          SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19,
-                         SCHEMA_V20, SCHEMA_V21, SCHEMA_V22]
+                         SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 

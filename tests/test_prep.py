@@ -238,3 +238,70 @@ def test_dedupe_finds_the_paper_when_a_notice_shares_its_doi(v4, source_paths, l
     v4.commit()
     (folder / "X again.pdf").write_bytes(_make_pdf([f"doi:{DOI} " + _words("paper", 500)]))
     assert _decisions(dedupe(v4, folder, "articles")) == {"X again.pdf": ("doi", second)}
+
+
+# --- re-downloads of files stored compressed ------------------------------------------
+
+def _log_original(conn, doc_id, data, pages=1):
+    """As if the library document `doc_id` had been compressed from `data`."""
+    conn.execute("INSERT INTO compression_log VALUES ('t', ?, 'compressed', ?, 1, 'ebook', ?)",
+                 (f"{doc_id}.pdf", len(data), pages))
+    conn.commit()
+
+
+def test_dedupe_knows_the_original_bytes_of_a_compressed_document(v4, source_paths, library, monkeypatch):
+    """compress records the original's hash, hash re-keys it, dedupe matches it: whatever its text or name."""
+    folder = library["folder"]
+    original = _make_pdf([_words("scan", 900)])
+    (folder / "Fresh.pdf").write_bytes(original)
+
+    def fake_gs(cmd, **kw):
+        out = cmd[cmd.index("-o") + 1]
+        with open(out, "wb") as f:
+            f.write(_make_pdf([_words("x", 300)]))
+        return type("Proc", (), {"returncode": 0})()
+
+    monkeypatch.setattr(compress_mod, "find_ghostscript", lambda: "gs")
+    monkeypatch.setattr(compress_mod.subprocess, "run", fake_gs)
+    r = compress_mod.compress(v4, source_paths, [folder], jobs=1)
+    assert [row["status"] for row in r.rows] == ["compressed"]
+    (_, sha), = hash_incoming(v4, source_paths, folder, "articles").renamed
+    ingest_pdfs(v4, source_paths, [folder], "articles", jobs=1)
+
+    (folder / "Another name.pdf").write_bytes(original)
+    assert _decisions(dedupe(v4, folder, "articles")) == {"Another name.pdf": ("original", sha)}
+
+
+def test_a_stale_original_hash_is_not_passed_on_to_another_file_of_that_name(v4, source_paths, library, monkeypatch):
+    folder = library["folder"]
+    v4.execute("INSERT INTO original_files VALUES ('dead', 'Fresh.pdf')")       # compressed, never hashed, then removed
+    (folder / "Fresh.pdf").write_bytes(_make_pdf([_words("other", 300)]))
+    monkeypatch.setattr(compress_mod, "find_ghostscript", lambda: "gs")
+    monkeypatch.setattr(compress_mod.subprocess, "run", lambda *a, **kw: type("Proc", (), {"returncode": 1})())
+    compress_mod.compress(v4, source_paths, [folder], jobs=1)
+    hash_incoming(v4, source_paths, folder, "articles")
+    assert v4.execute("SELECT count(*) FROM original_files").fetchone()[0] == 0
+
+
+def test_dedupe_matches_an_original_by_size_pages_and_name(v4, source_paths, library):
+    """2026-12-25: four books came in twice; their originals' hashes were never kept, their sizes were."""
+    folder, b = library["folder"], library["b"]
+    record_name(v4, b, "books", "Thoughts in Physics_26_12_24_15_19_15.pdf")
+    again = _make_pdf([_words("unlike", 500)])
+    _log_original(v4, b, again)
+    (folder / "Thoughts in Physics_26_12_25_10_25_16 (1).pdf").write_bytes(again)
+    assert _decisions(dedupe(v4, folder, "articles")) == {
+        "Thoughts in Physics_26_12_25_10_25_16 (1).pdf": ("original-size", b)}
+
+
+def test_size_and_pages_alone_never_delete(v4, source_paths, library):
+    """2 of 20 library pairs of one size and page count were different papers."""
+    folder, b = library["folder"], library["b"]
+    record_name(v4, b, "books", "Thoughts in Physics.pdf")
+    other = _make_pdf([_words("unlike", 500)])
+    _log_original(v4, b, other)
+    (folder / "Another paper.pdf").write_bytes(other)
+    assert dedupe(v4, folder, "articles").duplicates == []
+    v4.execute("UPDATE compression_log SET pages = 7")              # the name agrees, the page count doesn't
+    (folder / "Thoughts in Physics_26_12_25_10_25_16.pdf").write_bytes(other)
+    assert {d.tier for d in dedupe(v4, folder, "articles").duplicates} <= {"incoming-twin"}

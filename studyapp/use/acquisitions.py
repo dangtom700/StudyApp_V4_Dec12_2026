@@ -32,6 +32,10 @@ a paper can be held without `missing` knowing. `held_via`:
 - "book": a cited chapter whose book is in the library (the owner downloaded a
   book twice for a chapter on the list; dedupe deleted it both times).
 
+A paper Crossref has no record of (arXiv's DOIs, EU reports) has no title to compare:
+it is held ("title") by an article whose whole title REFERENCES of the references
+citing it give.
+
 Left off: retracted papers, DOIs that exist nowhere, and DOIs of a whole journal
 or series (Crossref type `journal`: the Cochrane reviews cut back to
 `10.1002/14651858` pooled 25 different reviews).
@@ -63,6 +67,9 @@ _SERIES_RE = re.compile(r"^\[[^\]]*\]\s*")                   # "[Advances in Ind
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _FOOTNOTE_RE = re.compile(r"(?<=[a-z])(?:[1-9]|[*†‡])$")      # Crossref's 'Toward A Unified View1'; not 'CO2'
 CHAPTER_WORDS = 4           # a chapter title this long may be a library document of that whole title
+REFERENCES = 2              # references that must give a library title, for a paper without a Crossref record
+REFERENCE_WORDS = 3         # ... of this many words ...
+REFERENCE_CHARS = 20        # ... and letters: 'Deep learning' is in too many references
 
 
 @dataclass
@@ -152,6 +159,35 @@ class _Titles:
         return found.pop() if len(found) == 1 else None
 
 
+class _References:
+    """Library articles by the title a reference text gives."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+        self.titles: list[tuple[str, str]] = []           # (words run together, doc_id), longest first
+        self.words: dict[str, list[str]] = {}
+        for doc_id, title in conn.execute("SELECT doc_id, title FROM documents WHERE kind = 'article' ORDER BY doc_id"):
+            words = _norm(display_title(title or "")).split()
+            if len(words) >= REFERENCE_WORDS and len("".join(words)) >= REFERENCE_CHARS:
+                self.titles.append(("".join(words), doc_id))
+                self.words[doc_id] = words
+        self.titles.sort(key=lambda x: (-len(x[0]), x[1]))
+
+    def find(self, doi: str) -> str | None:
+        """The article whose title stands whole, between punctuation, in REFERENCES of the
+        references citing `doi`. A colon after it means the cited title goes on."""
+        refs = [t.lower() for (t,) in self.conn.execute(
+            "SELECT ref_text FROM citations WHERE cited_doi = ?", (doi,)) if t]
+        run = "\n".join("".join(_WORD_RE.findall(t)) for t in refs)
+        for key, doc_id in self.titles:
+            if run.count(key) < REFERENCES:               # cheap: rules out nearly every title
+                continue
+            whole = re.compile(r"(?:^|[^\w\s-])\s*" + r"[\W_]+".join(self.words[doc_id]) + r"\s*(?:$|[^\w\s:-])")
+            if sum(1 for t in refs if whole.search(t)) >= REFERENCES:
+                return doc_id
+        return None
+
+
 def retracted_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
     """The missing papers left off the list because they were retracted (prep/retraction.py)."""
     gone = crossref.retracted_dois(conn)
@@ -207,7 +243,7 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
               for d, cs in ((d, top_concepts.get(d, [])) for d in citing)}
 
     records = crossref.works(conn, list(citers))
-    library = _Titles(conn)
+    library, references = _Titles(conn), _References(conn)
     out: list[Acquisition] = []
     for m in wanted:
         a = Acquisition(m.doi, m.citers, sum(weight[d] for d in citers[m.doi]), m.label)
@@ -233,10 +269,12 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
                     if a.held and (conn.execute("SELECT page_count FROM documents WHERE doc_id = ?", (a.held,))
                                    .fetchone()[0] or 0) > CHAPTER_PAGES:
                         a.held_via = "book"      # the volume, filed under the chapter it was got for
-            if a.held:
-                (a.held_doi,) = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (a.held,)).fetchone()
-            else:
-                a.held_via = None
+        else:
+            a.held, a.held_via = references.find(m.doi), "title"
+        if a.held:
+            (a.held_doi,) = conn.execute("SELECT doi FROM documents WHERE doc_id = ?", (a.held,)).fetchone()
+        else:
+            a.held_via = None
         out.append(a)
     out.sort(key=lambda a: (-a.score, -a.citers, a.doi))
     return out[:top] if top else out

@@ -5,8 +5,11 @@ of a folder listing, so books parked on the external drive count too. Tiers,
 cheapest first; the first hit wins:
 
   1. sha256      the same bytes are already a document
+     original    ... or are the bytes a document had before it was compressed
   2. filename    this download name is already recorded for a document
   3. doi         page 1 carries the DOI of a document already in the library
+     original-size  a document had this size and page count before it was compressed,
+                 and the title or the text agrees (SAME_ORIGINAL)
   4. text-hash   identical canonical text (a compressed copy of the same file)
   5. text-fuzzy  estimated Jaccard >= threshold over 5-word shingles, against
                  documents whose text length is within LENGTH_BAND
@@ -19,18 +22,25 @@ reported here as unscreened instead.
 Duplicates are deleted (2026-12-06; before, they were moved to
 <folder>/_duplicates/). The duplicate's download name is recorded against the
 copy kept first, and every decision is logged in dedupe_log. dry_run changes
-nothing. Since a wrong match is now permanent, the two weakest tiers (filename,
-text-fuzzy) are overruled when both files carry a DOI and the DOIs differ: two
+nothing. Since a wrong match is now permanent, the weakest tiers (filename,
+original-size, text-fuzzy) are overruled when both files carry a DOI and the DOIs differ: two
 papers whose download names were cut to the same ~60 characters, or two
 papers on one template. (All 171 filename-tier duplicates of the 2026-12-06
 run had the same DOI as their keeper.)
 
 A paper is never a duplicate of a notice about it (corrigendum, erratum, withdrawal), nor
-the notice of the paper: such a pair is passed over by the filename, doi and text-fuzzy
-tiers. A corrigendum that carried its paper's DOI had the paper deleted (2026-12-19).
+the notice of the paper: such a pair is passed over by the filename, doi, original-size
+and text-fuzzy tiers. A corrigendum that carried its paper's DOI had the paper deleted (2026-12-19).
+
+Originals (2026-12-25): a doc_id is the hash of the compressed bytes, so a second
+download of a compressed file matched nothing exactly, and 18 got in past the text
+tiers too. `compress` now records the original's hash. For files compressed before,
+compression_log has the original's size and page count; 2 of the library's 20 pairs
+agreeing on both were different papers (1-2 MB), hence the second signal.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,8 +49,10 @@ from studyapp.ingest.identity import find_article_doi, is_notice
 from studyapp.ingest.pdf import PAGE_SEP, clean_page
 from studyapp.prep import fingerprint as fp
 from studyapp.prep.common import incoming_pdfs, now, record_name, sha256_file
+from studyapp.use.display import display_title
 
 FUZZY_THRESHOLD = 0.95
+SAME_ORIGINAL = 0.5    # text overlap that confirms a size and page count match when the titles differ
 LENGTH_BAND = 0.02     # compression keeps the text layer; 2% is slack for re-subset fonts
 
 
@@ -52,6 +64,7 @@ class Incoming:
     doi: str | None
     canon: str
     canon_sha: str | None
+    pages: int | None = None
 
 
 @dataclass
@@ -82,10 +95,11 @@ def read_incoming(path: Path) -> Incoming:
     cleaned and joined exactly as ingest stores library text."""
     import pymupdf
     pymupdf.TOOLS.mupdf_display_errors(False)
-    pages, size = [], 0
+    pages, size, n_pages = [], 0, None
     try:
         with pymupdf.open(path) as doc:
             if not doc.needs_pass:
+                n_pages = doc.page_count
                 for page in doc:
                     pages.append(clean_page(page.get_text()))
                     size += len(pages[-1])
@@ -95,7 +109,7 @@ def read_incoming(path: Path) -> Incoming:
         pages = []
     canon = fp.canonical(PAGE_SEP.join(pages)[: fp.READ_CHARS])
     return Incoming(path, path.stat().st_size, sha256_file(path),
-                    find_article_doi(pages[0]) if pages else None, canon, fp.text_sha(canon))
+                    find_article_doi(pages[0]) if pages else None, canon, fp.text_sha(canon), n_pages)
 
 
 def _other_doi(conn: sqlite3.Connection, inc: Incoming, doc_id: str) -> bool:
@@ -112,10 +126,39 @@ def _other_paper(conn: sqlite3.Connection, inc: Incoming, doc_id: str) -> bool:
     return is_notice(row and row[0]) != is_notice(inc.path.name)
 
 
+def _title_key(name: str) -> str:
+    """A title or download name without its extension, download time, copy number and punctuation."""
+    return " ".join(re.findall(r"\w+", display_title(re.sub(r"(?i)\.pdf$", "", name)).casefold()))
+
+
+def _by_original_size(conn: sqlite3.Connection, inc: Incoming) -> str | None:
+    """The document compressed from a file of this size and page count, if its title or text agrees."""
+    if not inc.pages:
+        return None
+    for doc_id, title in conn.execute(
+            "SELECT DISTINCT d.doc_id, d.title FROM compression_log l JOIN documents d ON l.file = d.doc_id || '.pdf' "
+            "WHERE l.in_bytes = ? AND l.pages = ? AND l.status = 'compressed' ORDER BY d.doc_id",
+            (inc.size, inc.pages)).fetchall():
+        if _other_doi(conn, inc, doc_id) or _other_paper(conn, inc, doc_id):
+            continue
+        names = [title or "", *(n for (n,) in conn.execute("SELECT name FROM file_names WHERE doc_id = ?", (doc_id,)))]
+        mine = _title_key(inc.path.name)
+        if mine and mine in {_title_key(n) for n in names if n}:
+            return doc_id
+        sketch = fp.sketch(inc.canon)
+        if sketch and fp.jaccard(sketch, fp.library_sketch(conn, doc_id)) >= SAME_ORIGINAL:
+            return doc_id
+    return None
+
+
 def _match(conn: sqlite3.Connection, inc: Incoming, threshold: float) -> tuple[str, str, float] | None:
     one = lambda sql, *a: conn.execute(sql, a).fetchone()  # noqa: E731
     if one("SELECT 1 FROM documents WHERE doc_id = ?", inc.sha256):
         return inc.sha256, "sha256", 1.0
+    row = one("SELECT d.doc_id FROM original_files o JOIN documents d ON o.file = d.doc_id || '.pdf' "
+              "WHERE o.sha256 = ?", inc.sha256)
+    if row:
+        return row[0], "original", 1.0
     row = one("SELECT doc_id FROM file_names WHERE name = ? AND doc_id IN (SELECT doc_id FROM documents)", inc.path.name)
     if row and not _other_doi(conn, inc, row[0]) and not _other_paper(conn, inc, row[0]):
         return row[0], "filename", 1.0
@@ -124,6 +167,9 @@ def _match(conn: sqlite3.Connection, inc: Incoming, threshold: float) -> tuple[s
                                       (inc.doi,)).fetchall():
             if not _other_paper(conn, inc, doc_id):
                 return doc_id, "doi", 1.0
+    doc_id = _by_original_size(conn, inc)
+    if doc_id:
+        return doc_id, "original-size", 1.0
     if inc.canon_sha:
         row = one("SELECT doc_id FROM doc_fingerprints WHERE canon_sha = ? ORDER BY doc_id", inc.canon_sha)
         if row:

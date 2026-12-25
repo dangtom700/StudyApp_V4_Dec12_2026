@@ -564,3 +564,35 @@ def test_cli_acquisitions_counts_learned_dois(downloaded, source_paths, monkeypa
 def test_doi_records_on_a_v17_db_is_empty(tmp_path):
     conn = sqlite3.connect(tmp_path / "old.db")                         # no doc_doi table
     assert doi_records(conn) == [] and doi_rows(conn) == {}
+
+
+# --- papers Crossref has no record of (arXiv, EU reports): matched by their references --------
+
+ARXIV = "10.48550/arxiv.1512.03385"
+
+
+def _cite(conn, texts):
+    for i, t in enumerate(texts):
+        conn.execute("INSERT INTO citations VALUES (?, ?, ?)", (f"c{i}" * 32, ARXIV, t))
+    conn.commit()
+
+
+def test_a_paper_without_a_record_is_held_by_the_title_its_references_give(library):
+    _doc(library, "a9" * 32, "article", "Deep Residual Learning for Image Recognition", doi="10.1109/CVPR.2016.90")
+    _cite(library, ['K. He, X. Zhang, "Deep residual learning for image recognition," arXiv, 2015',
+                    "He K, Zhang X. Deep Residual Learning for Image\nRecognition. 2016", "[4] He et al., 2015."])
+    a = {x.doi: x for x in acquisitions(library, 3)}[ARXIV]
+    assert (a.held, a.held_via, a.held_doi) == ("a9" * 32, "title", "10.1109/CVPR.2016.90")
+
+
+@pytest.mark.parametrize("title, texts", [
+    ("Deep Residual Learning for Image Recognition",            # one reference only: may be run-on text
+     ["He K. Deep residual learning for image recognition. 2015", "He 2015", "He 2015"]),
+    ("Residual Learning for Image Recognition", ["He K. Deep residual learning for image recognition. 2015"] * 3),
+    ("Industry 5.0 for Europe", ["Breque M. Industry 5.0 for Europe: towards resilience. 2021"] * 3),   # a longer title
+    ("Deep learning", ["LeCun Y. Deep learning. 2015"] * 3),    # too short to tell
+])
+def test_a_reference_must_give_the_whole_title(library, title, texts):
+    _doc(library, "a9" * 32, "article", title)
+    _cite(library, texts)
+    assert {x.doi: x for x in acquisitions(library, 3)}[ARXIV].held is None

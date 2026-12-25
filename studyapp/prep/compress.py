@@ -11,6 +11,8 @@ Safety, as in V2/V3:
   ever compressed: compressing twice re-downsamples the images again, and that
   loss is permanent. The V2/V3 logs were imported (`studyapp import-legacy`),
   so files they already compressed are known.
+- The hash the original had is kept in original_files: dedupe recognises a second
+  download of it, whose bytes are no longer anywhere.
 
 Default scope is incoming files only (not yet hash-named): they are compressed
 before `hash` names them, so their name is the hash of the stored bytes.
@@ -31,7 +33,7 @@ from pathlib import Path
 
 from studyapp import db
 from studyapp.config import Paths
-from studyapp.prep.common import incoming_pdfs, is_hash_named, now
+from studyapp.prep.common import incoming_pdfs, is_hash_named, now, sha256_file
 
 PRESETS = ("screen", "ebook", "printer", "prepress")
 DEFAULT_PRESET = "ebook"
@@ -121,7 +123,7 @@ def compress_one(pdf: Path, gs: str, preset: str) -> dict:
     in_bytes = pdf.stat().st_size
     tmp = pdf.with_name(pdf.name + TMP_SUFFIX)
     row = {"at": now(), "file": pdf.name, "status": "error", "in_bytes": in_bytes,
-           "out_bytes": in_bytes, "preset": preset, "pages": None}
+           "out_bytes": in_bytes, "preset": preset, "pages": None, "original": None}
     try:
         pages, err = _page_count(pdf)
         if err:
@@ -149,12 +151,13 @@ def compress_one(pdf: Path, gs: str, preset: str) -> dict:
         if out_bytes >= in_bytes:
             row["status"] = "kept-original"     # already compact: rewriting would only cost quality
             return row
+        original = sha256_file(pdf)             # known after this only from original_files
         try:
             os.replace(tmp, pdf)
         except OSError:
             row["status"] = "locked"            # open in a reader
             return row
-        row["status"], row["out_bytes"] = COMPRESSED, out_bytes
+        row["status"], row["out_bytes"], row["original"] = COMPRESSED, out_bytes, original
         return row
     except subprocess.TimeoutExpired:
         row["status"] = "timeout"
@@ -236,6 +239,10 @@ def compress(conn: sqlite3.Connection, paths: Paths, folders: list[Path], *, pre
         for i, future in enumerate(as_completed(futures), 1):
             row = future.result()
             conn.execute("INSERT INTO compression_log VALUES (:at,:file,:status,:in_bytes,:out_bytes,:preset,:pages)", row)
+            # A row left under this name belongs to an earlier file: `hash` would give it to this one.
+            conn.execute("DELETE FROM original_files WHERE file = ?", (row["file"],))
+            if row["original"]:
+                conn.execute("INSERT OR REPLACE INTO original_files VALUES (?, ?)", (row["original"], row["file"]))
             conn.commit()       # per file: an interrupted run resumes where it stopped
             result.rows.append(row)
             if progress:

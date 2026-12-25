@@ -70,6 +70,7 @@ def hash_incoming(conn: sqlite3.Connection, paths: Paths, folder: Path, corpus: 
                 # library compress would see it as never compressed (V3's
                 # rekey_compression_log). Same size, so the skip rule still holds.
                 conn.execute("UPDATE compression_log SET file = ? WHERE file = ?", (target.name, f.name))
+                conn.execute("UPDATE original_files SET file = ? WHERE file = ?", (target.name, f.name))
                 result.renamed.append((f.name, sha))
         except OSError as exc:      # typically the PDF is open in a reader
             result.skipped.append((f.name, exc.strerror or str(exc)))

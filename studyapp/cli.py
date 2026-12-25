@@ -1545,7 +1545,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, "
                                        "trends, reading queue); store the queue's ticks")
     p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
-    p.add_argument("--min", type=int, default=15, help="acquisitions: papers cited by at least N documents (default: 15)")
+    p.add_argument("--min", type=int, default=5, help="acquisitions: papers cited by at least N documents (default: 5)")
     p.set_defaults(func=cmd_reports)
 
     p = sub.add_parser("fts", help="index chunk text for full-text search (M4; incremental)")

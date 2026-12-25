@@ -153,6 +153,17 @@ and the tests.
   under a 2020 download name (cover and page 2 say 2022), and the NIST *AI RMF 1.0* held as an article; both
   were listed. Only 8 of 10,225 DOI-less documents show a DOI on page 2, so page 2 isn't read (an article's
   page 2 can cite other DOIs): `meta --doi` and `--title` fixed both.
+- **A second download of a compressed file isn't recognised by its hash** (2026-12-25): the `doc_id` is the hash of
+  the compressed bytes, so the original's is lost. 18 documents were in the library twice, four of them from that
+  day's run (*Independent Thoughts and Exploration in Physics*, both books); the pairs' stored texts are identical,
+  yet the text tiers passed the originals over (why isn't known: the originals are gone). `compress` now keeps the
+  original's hash (`original_files`, schema v23). For older files, `compression_log` has the original's size and
+  page count, but those alone aren't enough: 2 of the 20 pairs agreeing on both were different papers (0.9 and
+  2.0 MB), so the title or the text must agree too. That matches 18 of 18 and neither false pair.
+- **Papers without a Crossref record had no title to match** (2026-12-25): ResNet and GAN, cited by their arXiv DOIs
+  and held under others, stayed on the list. They are now matched by the title that two or more references give whole.
+- **A PDF from *Science* can open on the end of the previous article**, its own title below the 40 lines
+  `doi_match` reads (*Electric Field Effect ...*, #3 on the list though held): set with `meta --doi`.
 - **A notice prints the original paper's DOI, often first** (2026-12-24): Elsevier's corrigenda, errata, withdrawal
   notices and comments carry `DOI of original article: https://doi.org/…`, and page-1 extraction took it. 56 of the
   60 articles with that marker held a wrong DOI, 17 of them full *European Journal of Control* papers whose
