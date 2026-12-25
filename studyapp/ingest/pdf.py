@@ -36,7 +36,7 @@ from functools import partial
 from pathlib import Path
 from typing import Iterator
 
-from studyapp.config import EMPTY_TEXT_MIN_WORDS, Paths
+from studyapp.config import BOOK_MIN_PAGES, EMPTY_TEXT_MIN_WORDS, Paths
 from studyapp.corpus.chunk import chunk_text, page_span, page_starts
 from studyapp.corpus.doi_match import effective_doi
 from studyapp.ingest.identity import is_sha256, page1_doi, provisional_kind
@@ -71,6 +71,7 @@ class IngestResult:
     failed: list[tuple[str, str]] = field(default_factory=list)      # (doc_id, error)
     hash_mismatch: list[str] = field(default_factory=list)          # stem != sha256(bytes)
     not_hash_named: list[str] = field(default_factory=list)
+    papers_in_books: int = 0                                        # short, with a DOI: now articles
     refused_retracted: int = 0                                      # in `retractions`: never ingested
 
 
@@ -291,6 +292,17 @@ def _same_stamp(stored: tuple, st: os.stat_result) -> bool:
             and abs(st.st_mtime_ns - mtime_ns) <= MTIME_SLACK_NS)
 
 
+def _file_papers(conn: sqlite3.Connection) -> int:
+    """Papers dropped into the books folder become articles: under BOOK_MIN_PAGES and
+    with a DOI that isn't a book's (10.1007/978-...). Length alone won't do: real
+    books run from 50 pages. Run over the whole library, so files ingested before
+    this rule (2026-12-24) are fixed without being read again."""
+    return conn.execute(
+        "UPDATE documents SET kind = 'article' WHERE kind = 'book' AND source_path LIKE 'books/%' "
+        "AND text_source = 'pdf' AND page_count < ? AND doi IS NOT NULL AND doi NOT LIKE '%/978%'",
+        (BOOK_MIN_PAGES,)).rowcount
+
+
 def ingest_pdfs(
     conn: sqlite3.Connection,
     paths: Paths,
@@ -306,7 +318,7 @@ def ingest_pdfs(
     """Extract every <sha256>.pdf in `folders`.
 
     corpus 'articles': kind from DOI/page count, stems verified against bytes.
-    corpus 'books':    kind 'book', no hashing; source_path is recorded as
+    corpus 'books':    kind 'book' (a short paper: see _file_papers), no hashing; source_path is recorded as
                        books/<name> wherever the file sits (books/ or the
                        external archive), since Move-Pdf.ps1 moves it between them.
     """
@@ -370,7 +382,7 @@ def ingest_pdfs(
             kept = (conn.execute("SELECT kind FROM documents WHERE doc_id = ?", (ex.doc_id,)).fetchone()
                     if row == (None, "owner") else None)
             meta = {
-                "kind": "book" if corpus == "books" else kept[0] if kept else provisional_kind(page1 or doi, len(ex.pages)),
+                "kind": kept[0] if kept else "book" if corpus == "books" else provisional_kind(page1 or doi, len(ex.pages)),
                 # the owner's title read now too: `meta --title` may have set it during the run
                 "title": (conn.execute("SELECT title FROM doc_title WHERE doc_id = ?", (ex.doc_id,)).fetchone()
                           or (title_of.get(ex.doc_id),))[0],
@@ -385,6 +397,8 @@ def ingest_pdfs(
             result.extracted += 1
         if progress and i % batch == 0:
             progress(i, len(todo))
+    if corpus == "books":
+        result.papers_in_books = _file_papers(conn)
     conn.commit()
     if progress:
         progress(len(todo), len(todo))

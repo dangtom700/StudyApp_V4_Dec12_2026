@@ -180,7 +180,7 @@ build_state(stage PK, fingerprint)                                    -- V3 incr
      A document added since the last build has no list: `recommend` says to run `studyapp related`, and the export leaves its Related section empty.
 
   Before stored candidates (2026-12-06), each query loaded the 128 MB index and scored the library live: ~0.4 s per document, ~3 h for a vault export. Tags are **not** spread along similarity edges (V2's `expand_degree` makes the over-connection problem worse).
-- **Prompt reading lists** (`use/prompts.py`, `use/export_prompts.py`, `studyapp prompts`): the owner writes topic and project prompts as notes in `notes/prompts/`; each gets a generated `notes/prompts/results/<name>.md`.
+- **Prompt reading lists** (`use/prompts.py`, `use/export_prompts.py`, `studyapp prompts`): the owner writes topic and project prompts as notes in `notes/prompts/prompts/`; each gets a generated `notes/prompts/results/<name>.md`.
   1. **Parse:** a `# Key: value` header keeps Topic/Project/Goal/Anchor (Goal and Anchor twice) and drops bookkeeping (Repo, Period, …). Sections come from headings, all-caps labels, or paragraphs. URLs, paths and dates are removed.
   2. **Rank:** a blend of four signals, with weights from `--eval --grid`.
      - text: prompt TF-IDF cosine, damped (rare stems dropped, term weights capped);

@@ -109,6 +109,24 @@ def test_unchanged_files_are_skipped_and_changed_ones_redone(v4, source_paths, a
     assert _ingest(v4, source_paths, force=True).extracted == 1
 
 
+def test_a_short_paper_in_the_books_folder_is_an_article(v4, source_paths):
+    paper, _ = _put(source_paths.books_dir, _make_pdf([f"doi:{DOI} " + _words("alpha", 300)]))
+    booklet, _ = _put(source_paths.books_dir, _make_pdf(["Survival Guide " + _words("beta", 300)]))
+    brief, _ = _put(source_paths.books_dir, _make_pdf(["doi:10.1007/978-3-319-12345-6 " + _words("gamma", 300)]))
+    long, _ = _put(source_paths.books_dir, _make_pdf([f"doi:{DOI}9 " + _words("delta", 60)] + ["x"] * 100))
+    run = lambda **kw: ingest_pdfs(v4, source_paths, [source_paths.books_dir], "books", jobs=1, **kw)  # noqa: E731
+    kinds = lambda: dict(v4.execute("SELECT doc_id, kind FROM documents"))  # noqa: E731
+    want = {paper: "article", booklet: "book", brief: "book", long: "book"}
+    assert run().papers_in_books == 1 and kinds() == want
+    v4.execute("UPDATE documents SET kind = 'book'")              # filed before this rule existed
+    r = run()
+    assert (r.extracted, r.papers_in_books) == (0, 1) and kinds() == want
+    from studyapp.corpus.doi_match import set_owner_doi
+    set_owner_doi(v4, paper, "none")
+    run(force=True)
+    assert kinds() == want                                        # `meta --doi none` doesn't flip the kind
+
+
 def test_broken_and_unnamed_pdfs_are_reported_not_fatal(v4, source_paths, article):
     _put(source_paths.articles_dir, b"%PDF-1.7 this is not really a pdf", name="f" * 64 + ".pdf")
     _put(source_paths.articles_dir, _make_pdf(["x"]), name="Downloaded Name.pdf")
@@ -153,8 +171,8 @@ def _ingest_books(v4, paths, archive, **kw):
 
 def test_books_from_archive_are_books_with_logical_path(v4, source_paths, tmp_path):
     archive = tmp_path / "D_drive"
-    # A DOI on page 1 must not turn a book into an article.
-    sha, _ = _put(archive, _make_pdf([f"doi:{DOI} " + _words("chapter", 300), _words("more", 300)]))
+    # A book's own DOI on page 1 must not turn it into an article.
+    sha, _ = _put(archive, _make_pdf(["doi:10.1007/978-3-319-12345-6 " + _words("chapter", 300), _words("more", 300)]))
     r = _ingest_books(v4, source_paths, archive)
     assert (r.extracted, r.failed, r.hash_mismatch) == (1, [], [])
     kind, path, pages = v4.execute(

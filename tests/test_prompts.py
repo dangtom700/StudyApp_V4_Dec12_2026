@@ -99,14 +99,16 @@ def test_one_rare_word_no_longer_carries_a_document(lib):
 
 def test_ticks_round_trip_and_owner_text_survives(lib, tmp_path):
     conn, ranker = lib
-    prompts = tmp_path / "notes" / "prompts"
+    prompts = tmp_path / "notes" / "prompts" / "prompts"
     prompts.mkdir(parents=True)
     (prompts / "pem.md").write_text(PROMPT, encoding="utf-8")
     r = export_prompts(conn, ranker, tmp_path / "notes", top=5, passages=False)
-    note = prompts / "results" / "pem.md"
-    assert r.prompts == 1 and note.exists() and (prompts / "results" / "INDEX.md").exists()
+    results = tmp_path / "notes" / "prompts" / "results"
+    note = results / "pem.md"
+    assert r.prompts == 1 and note.exists() and (results / "INDEX.md").exists()
     assert (prompts / "pem.md").read_text(encoding="utf-8") == PROMPT          # the prompt is never written
     text = note.read_text(encoding="utf-8")
+    assert "Prompt: [pem](../prompts/pem.md)" in text and (note.parent / "../prompts/pem.md").exists()
     assert "- [ ] 1. [Book 1](../../books/Book%201.md)" in text
     first, second = [line for line in text.splitlines() if line.startswith("- [ ] ")][:2]
     second_id = _id(int(second.split("[Book ")[1].split("]")[0]))

@@ -169,7 +169,7 @@ def completes(name: str, title: str) -> bool:
 
 
 def provisional_kind(doi: str | None, page_count: int | None) -> str:
-    """kind of a PDF in the articles folder (the books folder is always 'book').
+    """kind of a PDF in the articles folder (the books folder: 'book', but see pdf._file_papers).
     Not decided by folder alone (some V3 "articles" were books, e.g. an
     837-page file with no DOI): a DOI means article;
     otherwise a long file is a book."""

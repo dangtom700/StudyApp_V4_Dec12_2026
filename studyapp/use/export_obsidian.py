@@ -75,6 +75,8 @@ class _Doc:
     journal: str | None
     year: int | None
     abstract: str | None
+    text_source: str
+    source_path: str | None
     name: str = ""
 
 
@@ -142,7 +144,8 @@ def _frontmatter(fields: dict) -> str:
 
 def _load_docs(conn: sqlite3.Connection, kinds: tuple[str, ...]) -> list[_Doc]:
     rows = conn.execute(
-        f"SELECT d.doc_id, d.kind, d.title, d.doi, d.isbn, d.page_count, m.journal, m.year, m.abstract "
+        f"SELECT d.doc_id, d.kind, d.title, d.doi, d.isbn, d.page_count, m.journal, m.year, m.abstract, "
+        f"d.text_source, d.source_path "
         f"FROM documents d LEFT JOIN article_meta m USING (doc_id) "
         f"WHERE d.kind IN ({','.join('?' * len(kinds))}) ORDER BY d.doc_id", kinds).fetchall()
     return [_Doc(r[0], r[1], display_title(r[2], r[0]), *r[3:]) for r in rows]
@@ -175,16 +178,17 @@ def _load_concepts(conn: sqlite3.Connection) -> list[_Concept]:
 
 # --- notes ------------------------------------------------------------------------------
 
-def _pdf_path(dirs: Path | list[Path] | None, doc_id: str) -> Path | None:
+def _pdf_path(dirs: Path | list[Path] | None, d: _Doc) -> Path | None:
     """The PDF in whichever folder holds it (book PDFs live in ../books or on the
-    archive drive); the last folder when none does (a drive not connected)."""
+    archive drive); the last folder when none does (a drive
+    not connected), but None for a document that never had a PDF (V2 text)."""
     if dirs is None:
         return None
     dirs = [dirs] if isinstance(dirs, Path) else [x for x in dirs if x is not None]
     if not dirs:
         return None
-    paths = [x.absolute() / f"{doc_id}.pdf" for x in dirs]
-    return next((x for x in paths if x.is_file()), paths[-1])
+    paths = [x.absolute() / f"{d.doc_id}.pdf" for x in dirs]
+    return next((x for x in paths if x.is_file()), paths[-1] if d.text_source == "pdf" else None)
 
 
 def _doc_note(conn: sqlite3.Connection, d: _Doc, concepts: dict[int, _Concept], docs: dict[str, _Doc],
@@ -205,9 +209,13 @@ def _doc_note(conn: sqlite3.Connection, d: _Doc, concepts: dict[int, _Concept], 
         facts.append(f"{d.pages} pages")
     if d.doi:
         facts.append(f"[doi:{d.doi}](https://doi.org/{quote(d.doi, safe='/:;()')})")
-    pdf = _pdf_path(pdf_dirs.get(d.kind), d.doc_id)
+    # by the folder it was added to, not its kind: articles/ holds some books, books/ some papers
+    added_as = {"articles": "article", "books": "book"}.get((d.source_path or "").split("/")[0], d.kind)
+    pdf = _pdf_path(pdf_dirs.get(added_as), d)
     if pdf is not None:
         facts.append(f"[PDF]({pdf.as_uri()})")
+    elif d.text_source != "pdf":
+        facts.append("text only, no PDF")
     out += [" · ".join(facts), ""]
 
     if d.abstract:
@@ -418,7 +426,8 @@ def export_vault(conn: sqlite3.Connection, out_dir: Path, *, pdf_dirs: PdfDirs |
                  kinds: tuple[str, ...] = ("book", "article"), related=None, prune: bool = False,
                  progress=None) -> ExportResult:
     """`related(doc_id) -> [doc_id, ...]`, optional, fills each document's Related line.
-    pdf_dirs: kind -> folder, or folders to look in for the PDF, in order."""
+    pdf_dirs: "article" / "book" (the folder a PDF was added to) -> folder, or
+    folders to look in for the PDF, in order."""
     result = ExportResult()
     pdf_dirs = pdf_dirs or {}
     concepts_list = _load_concepts(conn)
@@ -483,7 +492,7 @@ def export_vault(conn: sqlite3.Connection, out_dir: Path, *, pdf_dirs: PdfDirs |
     for kind in kinds:
         root.append(f"- [{FOLDER[kind].capitalize()}]({FOLDER[kind]}/INDEX.md): {result.notes[FOLDER[kind]]:,} notes")
     if (out_dir / "prompts" / "results" / "INDEX.md").exists():      # `studyapp prompts` (use/export_prompts.py)
-        root.append("- [Reading lists](prompts/results/INDEX.md): one per prompt in `prompts/`, ranked by `studyapp prompts`")
+        root.append("- [Reading lists](prompts/results/INDEX.md): one per prompt in `prompts/prompts/`, ranked by `studyapp prompts`")
     _write(out_dir / "INDEX.md", "\n".join(root) + "\n", result)
 
     for folder in FOLDER.values():

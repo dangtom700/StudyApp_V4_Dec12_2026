@@ -18,7 +18,7 @@
     studyapp search WORDS      full-text search (after `studyapp fts`), best page per document
     studyapp recommend HASH    documents to read next, with the reasons (from `related`)
     studyapp export            Obsidian vault: concept, book and article notes
-    studyapp prompts           reading lists for the prompts in the vault (notes/prompts), tuned by your ticks
+    studyapp prompts           reading lists for the prompts in the vault (notes/prompts/prompts), tuned by your ticks
     studyapp import-legacy     copy what V4 still reads from legacy/ into the database (once)
     studyapp stats             corpus counts
 """
@@ -58,6 +58,8 @@ def _ingest_pdfs(conn, paths, args, corpus: str, folders: list) -> None:
               f"(changed after renaming), e.g. {r.hash_mismatch[0]}")
     if r.not_hash_named:
         print(f"{len(r.not_hash_named):,} PDF(s) not named <sha256>.pdf were skipped, e.g. {r.not_hash_named[0]}")
+    if r.papers_in_books:
+        print(f"{r.papers_in_books:,} short paper(s) with a DOI in the books folder: now articles")
     if r.refused_retracted:
         print(f"{r.refused_retracted:,} PDF(s) kept out as retracted were skipped (their file could not be deleted)")
 
@@ -720,7 +722,7 @@ def cmd_prompts(args) -> int:
 
     files = prompt_files(vault)
     if not files:
-        raise SystemExit(f"no prompts in {vault / 'prompts'}: write one prompt per note there")
+        raise SystemExit(f"no prompts in {vault / 'prompts' / 'prompts'}: write one prompt per note there")
     directory = index_dir(paths.db)
     if not (directory / "doc_tfidf.npz").exists():
         raise SystemExit("no index yet -- run `studyapp vectors` first")
@@ -751,7 +753,7 @@ def cmd_prompts(args) -> int:
                 print(f"{r.prompt[:32]:32} {r.kind:8} {r.engine:6} {_fmt(r.p10)} {_fmt(r.p30)} {_fmt(r.r30)} "
                       f"{r.judged30:9} {r.relevant:8}")
             return 0
-        print(f"ranking {len(files)} prompts from {vault / 'prompts'} ...")
+        print(f"ranking {len(files)} prompts from {vault / 'prompts' / 'prompts'} ...")
         r = export_prompts(conn, ranker, vault, top=args.top, passages=not args.no_passages, progress=_progress)
     finally:
         conn.close()
@@ -1475,7 +1477,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--top", type=int, default=50)
     p.set_defaults(func=cmd_review)
 
-    p = sub.add_parser("prompts", help="reading lists for the prompts in the vault (notes/prompts), tuned by your ticks")
+    p = sub.add_parser("prompts", help="reading lists for the prompts in the vault (notes/prompts/prompts), tuned by your ticks")
     p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
     p.add_argument("--top", type=int, default=30, help="books and articles listed per prompt, each (default: 30)")
     p.add_argument("--no-passages", action="store_true", help="skip locating the best page of each entry")

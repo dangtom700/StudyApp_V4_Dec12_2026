@@ -330,6 +330,36 @@ def test_export_links_the_pdf_where_it_is(library, tmp_path):
     assert (archive / f"{BOOK_CTRL}.pdf").absolute().as_uri() in ctrl     # in neither: the archive drive
 
 
+def test_the_pdf_link_follows_the_folder_not_the_kind(library, tmp_path):
+    """A long PDF in articles/ is a book, a short paper in books/ an article."""
+    articles, books, archive = (tmp_path / n for n in ("articles", "books", "archive"))
+    dirs = {"article": [articles], "book": [books, archive]}
+    vault = tmp_path / "notes"
+    export_vault(library, vault, pdf_dirs=dirs)
+    library.execute("UPDATE documents SET source_path = 'articles/' || doc_id || '.pdf' WHERE doc_id = ?", (BOOK_FC,))
+    library.execute("UPDATE documents SET source_path = 'books/' || doc_id || '.pdf', kind = 'article' WHERE doc_id = ?",
+                    (BOOK_CTRL,))
+    export_vault(library, vault, pdf_dirs=dirs)
+    fc = (vault / "books" / "Fuel Cell Handbook.md").read_text(encoding="utf-8")
+    ctrl = (vault / "articles" / "Predictive Control.md").read_text(encoding="utf-8")
+    assert (articles / f"{BOOK_FC}.pdf").absolute().as_uri() in fc
+    assert (archive / f"{BOOK_CTRL}.pdf").absolute().as_uri() in ctrl
+    assert not (vault / "books" / "Predictive Control.md").exists()        # the note moved with the kind
+
+
+def test_a_text_only_book_has_no_pdf_link(library, tmp_path):
+    library.execute("UPDATE documents SET text_source = 'v2' WHERE doc_id = ?", (BOOK_FC,))
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    note = tmp_path / "notes" / "books" / "Fuel Cell Handbook.md"
+    export_vault(library, tmp_path / "notes", pdf_dirs={"book": [archive]})
+    assert "[PDF](" not in note.read_text(encoding="utf-8")
+    assert "text only, no PDF" in note.read_text(encoding="utf-8")
+    (archive / f"{BOOK_FC}.pdf").write_bytes(b"%PDF")          # the PDF turned up
+    export_vault(library, tmp_path / "notes", pdf_dirs={"book": [archive]})
+    assert "[PDF](" in note.read_text(encoding="utf-8")
+
+
 def test_export_moves_a_renamed_note_with_the_owners_text(library, tmp_path, monkeypatch):
     import os
     vault = tmp_path / "notes"

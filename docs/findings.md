@@ -167,6 +167,11 @@ and the tests.
   extracted and indexed again on the next `add books` (39 that day). `ingest` allows 2 s of difference at equal size.
 - **DOI case varies**: page-1 DOIs are stored as printed (Kluwer `10.1023/A:…`; 16 mixed-case in the library),
   learned ones lowercase. Compare `lower(doi)` everywhere (dedupe's DOI tier and `sweep` didn't before v18).
+- **A document's kind doesn't say where its PDF is** (2026-12-24): 49 book notes linked to a PDF missing from `D:\`. 44 are the V2 text-only books (`text_source 'v2'`, no PDF anywhere); 5 are PDFs in `articles/` that became books by page count (≥ 100 pages, no DOI). `export` now picks the PDF folder from `source_path`, and shows "text only, no PDF" instead of a dead link. To check notes against files, go by `documents.source_path` and `text_source`, not by `kind`.
+- **Papers dropped into `books/` were filed as books** (2026-12-24): that folder was always kind 'book'. 2 of 10,121:
+  *energies-12-03692* (15 pp.) and a *Scientific Reports* paper (23 pp.). `ingest books` now makes a document an article
+  when it has < 100 pages and a DOI that isn't a book's (`/978…`). Pages alone would be wrong: 70+ real books have
+  < 100 pages (*Midwifery Skills*, 54; an ICOLD position paper, 18).
 
 ## Vocabulary and definitions
 

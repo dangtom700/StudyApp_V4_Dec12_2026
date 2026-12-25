@@ -334,7 +334,7 @@ studyapp prompts --import-baseline DIR | --import-list PROMPT FILE   🔒 V2/V3 
   note's marker line is kept on every export, and a renamed note keeps your text because notes are matched
   by the id in their frontmatter. `--related N` adds N recommended documents to each note. `--prune`
   deletes generated notes that are no longer produced and that you didn't write in.
-- **prompts** reads each note in `notes/prompts/` (a topic or project description) and writes
+- **prompts** reads each note in `notes/prompts/prompts/` (a topic or project description) and writes
   `notes/prompts/results/<name>.md`: 30 books and 30 articles with matching sections, shared concepts and
   the best page. Tick entries `[x]` (relevant) or `[-]` (not relevant). Ticks are read back before each
   run, and `[-]` entries leave the list.

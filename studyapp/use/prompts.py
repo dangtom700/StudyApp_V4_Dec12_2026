@@ -1,7 +1,7 @@
 """Prompt reading lists (docs/architecture.md L4; `studyapp prompts`).
 
 A prompt is a topic or project description the owner writes as a note in the
-vault (`notes/prompts/<name>.md`, keyed by its file stem). It is ranked
+vault (`notes/prompts/prompts/<name>.md`, keyed by its file stem). It is ranked
 against the library into a reading list (use/export_prompts.py writes it).
 
 Parsing (`parse_prompt`):
