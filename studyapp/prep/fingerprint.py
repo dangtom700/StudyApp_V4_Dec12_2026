@@ -91,8 +91,8 @@ def update_fingerprints(conn: sqlite3.Connection, progress=None) -> int:
         )
         if i % 500 == 0:
             conn.commit()
-            if progress:
-                progress(i, len(todo))
+        if progress:
+            progress(i, len(todo))
     conn.commit()
     return len(todo)
 

@@ -103,6 +103,6 @@ def collect(conn: sqlite3.Connection, progress=None) -> AcronymTable:
             if (short, key) not in seen:
                 seen.add((short, key))
                 counts[short][key] += 1
-        if progress and (i % 1000 == 0 or i == len(ids)):
+        if progress:
             progress(i, len(ids))
     return AcronymTable(dict(counts), {k: c.most_common(1)[0][0] for k, c in surfaces.items()})

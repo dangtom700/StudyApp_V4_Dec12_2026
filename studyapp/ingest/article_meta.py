@@ -298,6 +298,6 @@ def enrich_meta(conn: sqlite3.Connection, *, force: bool = False, progress=None)
         result.with_journal += meta.journal is not None
         result.with_keywords += bool(meta.keywords)
         result.with_abstract += meta.abstract is not None
-        if progress and (i % 500 == 0 or i == len(todo)):
+        if progress:
             progress(i, len(todo))
     return result

@@ -65,7 +65,7 @@ def build_fts(conn: sqlite3.Connection, *, force: bool = False, progress=None) -
                          (doc_id, STAGE, marker))
         result.indexed += 1
         result.chunks += len(chunks)
-        if progress and (i % 200 == 0 or i == len(todo)):
+        if progress:
             progress(i, len(todo))
     if result.indexed > 200:
         with conn:

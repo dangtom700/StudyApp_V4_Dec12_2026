@@ -32,7 +32,7 @@ from studyapp.use.export_obsidian import (FOLDER, MARKER, _allocate, _escape, _f
                                           _owner_tail, _write)
 
 LIST_TOP = 100              # concepts per section; the full table and `studyapp coverage --csv` have all
-ACQUISITIONS_TOP = 200     # papers in the acquisitions note; `studyapp acquisitions --csv` has all
+ACQUISITIONS_TOP = 1000     # papers in the acquisitions note; `studyapp acquisitions --csv` has all
 REPORTS = [("coverage", "Concept coverage", "where the library is thin: high demand, few substantive sources"),
            ("acquisitions", "Acquisitions", "papers your documents cite most and the library lacks, core topics first"),
            ("trends", "Concept trends", "concepts rising, falling and new in the articles you collect, by half-year"),

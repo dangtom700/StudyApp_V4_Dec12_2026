@@ -29,7 +29,7 @@ import re
 import sys
 from pathlib import Path
 
-from studyapp import db
+from studyapp import config, db
 from studyapp.config import REPO_DIR, load_paths
 from studyapp.corpus.stats import corpus_counts
 from studyapp.corpus.vectors import build_index, index_dir, update_terms
@@ -41,14 +41,31 @@ def _print_counts(conn) -> None:
         print(f"  {key:<18} {value:>10,}")
 
 
-def _progress(done: int, total: int) -> None:
-    print(f"\r  {done:,}/{total:,} documents", end="", flush=True)
+def _every(show):
+    """A progress callback for a stage, which reports every item or batch: calls show(done, total)
+    each time another config.PROGRESS_EVERY are done, and at the end."""
+    every, last = config.PROGRESS_EVERY, 0
+
+    def progress(done: int, total: int) -> None:
+        nonlocal last
+        if done < last:             # the same callback, on its next stage
+            last = 0
+        due = done // every > last // every or done == total
+        last = done
+        if due:
+            show(done, total)
+    return progress
+
+
+def _counter(unit: str, prefix: str = ""):
+    """Progress on one line, rewritten in place."""
+    return _every(lambda done, total: print(f"\r  {prefix}{done:,}/{total:,} {unit}".rstrip(), end="", flush=True))
 
 
 def _ingest_pdfs(conn, paths, args, corpus: str, folders: list) -> None:
     print(f"extracting: {', '.join(str(f) for f in folders)}  (batch {args.batch}, jobs {args.jobs or 'auto'})")
     r = ingest_pdfs(conn, paths, folders, corpus, force=args.force, jobs=args.jobs,
-                    batch=args.batch, limit=args.limit, progress=_progress)
+                    batch=args.batch, limit=args.limit, progress=_counter("documents"))
     print(f"\n{r.seen:,} PDFs: extracted {r.extracted:,}, unchanged {r.unchanged:,}, "
           f"already extracted from the other library {r.in_other_corpus:,}, failed {len(r.failed):,}")
     for doc_id, error in r.failed[:20]:
@@ -92,7 +109,7 @@ def cmd_vectors(args) -> int:
     conn = db.connect(paths.db)
     try:
         print("tokenizing documents whose text changed...")
-        updated, unchanged = update_terms(conn, jobs=args.jobs, progress=_progress)
+        updated, unchanged = update_terms(conn, jobs=args.jobs, progress=_counter("documents"))
         print(f"\n  tokenized {updated:,}, unchanged {unchanged:,}")
         info = build_index(conn, index_dir(paths.db), force=args.force)
         if info.skipped:
@@ -166,10 +183,10 @@ def _run_enrich(conn, args) -> None:
     from studyapp.ingest.article_meta import enrich_meta
 
     force = getattr(args, "force", False)
-    m = enrich_meta(conn, force=force, progress=_progress)
+    m = enrich_meta(conn, force=force, progress=_counter("documents"))
     print(f"\n  metadata: parsed {m.parsed:,} article(s), unchanged {m.unchanged:,}; "
           f"journal {m.with_journal:,}, keywords {m.with_keywords:,}, abstract {m.with_abstract:,}")
-    c = enrich_citations(conn, force=force, progress=_progress)
+    c = enrich_citations(conn, force=force, progress=_counter("documents"))
     print(f"\n  citations: parsed {c.parsed:,} document(s), unchanged {c.unchanged:,}; {c.citations:,} DOIs cited")
 
 
@@ -190,7 +207,7 @@ def cmd_vocab(args) -> int:
         if not conn.execute("SELECT 1 FROM doc_keywords LIMIT 1").fetchone():
             raise SystemExit("no author keywords yet -- run `studyapp enrich` first")
         print("reading acronym definitions in the articles...")
-        r = build_vocab(conn, force=args.force, progress=_progress)
+        r = build_vocab(conn, force=args.force, progress=_counter("documents"))
         if r.skipped:
             print("keywords and article text unchanged since the last build: nothing to do (--force to rebuild)")
         else:
@@ -249,7 +266,7 @@ def cmd_define(args) -> int:
     conn, directory = _m2_inputs(paths)
     try:
         r = build_definitions(conn, paths.db, directory, wiki=not args.offline, force=args.force, jobs=args.jobs,
-                              progress=_progress, log=lambda *a: None)
+                              progress=_counter("documents"), log=lambda *a: None)
     finally:
         conn.close()
     _print_profiles(r.profiles)
@@ -331,7 +348,7 @@ def cmd_titles(args) -> int:
     conn = db.connect(paths.db)
     try:
         a = fill_article_titles(conn, paths, force=args.force, dry_run=args.dry_run,
-                                progress=lambda i, n: print(f"  {i:,}/{n:,} articles", flush=True))
+                                progress=_every(lambda i, n: print(f"  {i:,}/{n:,} articles", flush=True)))
         r = fill_missing_titles(conn, paths, dry_run=args.dry_run)
     finally:
         conn.close()
@@ -377,7 +394,7 @@ def cmd_tag(args) -> int:
     try:
         print("tagging chunks with concepts...")
         try:
-            r = tag_library(conn, paths.db, directory, force=args.force, jobs=args.jobs, progress=_progress)
+            r = tag_library(conn, paths.db, directory, force=args.force, jobs=args.jobs, progress=_counter("documents"))
         except StaleProfiles as e:
             raise SystemExit(str(e))
     finally:
@@ -399,7 +416,7 @@ def cmd_related(args) -> int:
     try:
         print(f"scoring related documents (score >= {MIN_SCORE}, at most {MAX_PER_KIND} books "
               f"and {MAX_PER_KIND} articles each)...")
-        r = build_related(conn, load_index(directory), force=args.force, progress=_progress)
+        r = build_related(conn, load_index(directory), force=args.force, progress=_counter("documents"))
     finally:
         conn.close()
     if r.skipped:
@@ -507,7 +524,7 @@ def cmd_fts(args) -> int:
     conn = db.connect(load_paths().db)
     try:
         print("indexing chunk text for full-text search...")
-        r = build_fts(conn, force=args.force, progress=lambda i, n: print(f"  {i:,}/{n:,} documents", flush=True))
+        r = build_fts(conn, force=args.force, progress=_every(lambda i, n: print(f"  {i:,}/{n:,} documents", flush=True)))
     finally:
         conn.close()
     print(f"  indexed {r.indexed:,} documents ({r.chunks:,} chunks); {r.unchanged:,} unchanged; "
@@ -667,7 +684,7 @@ def cmd_export(args) -> int:
                     "book": [paths.books_dir, *([paths.book_archive_dir] if paths.book_archive_dir else [])]}
         print(f"exporting notes to {out} ...")
         r = export_vault(conn, out, pdf_dirs=pdf_dirs, kinds=kinds, related=related, prune=args.prune,
-                         progress=lambda i, n: print(f"  {i:,}/{n:,} notes", flush=True))
+                         progress=_every(lambda i, n: print(f"  {i:,}/{n:,} notes", flush=True)))
     finally:
         conn.close()
     print("  " + ", ".join(f"{n:,} {folder}" for folder, n in r.notes.items()))
@@ -754,7 +771,7 @@ def cmd_prompts(args) -> int:
                       f"{r.judged30:9} {r.relevant:8}")
             return 0
         print(f"ranking {len(files)} prompts from {vault / 'prompts' / 'prompts'} ...")
-        r = export_prompts(conn, ranker, vault, top=args.top, passages=not args.no_passages, progress=_progress)
+        r = export_prompts(conn, ranker, vault, top=args.top, passages=not args.no_passages, progress=lambda i, n: print(f"\r  {i:,}/{n:,} prompts", end="", flush=True))
     finally:
         conn.close()
     print(f"\n  {r.prompts} reading lists: {r.written} written, {r.unchanged} unchanged")
@@ -872,7 +889,7 @@ def cmd_crossref(args) -> int:
         else:
             dois = [m.doi for m in missing(conn, args.min, None)]
             r = crossref.lookup(conn, dois, crossref.client(), force=args.force,
-                                progress=lambda done, total: print(f"\r  {done:,}/{total:,} DOIs", end="", flush=True))
+                                progress=_counter("DOIs"))
             if r.asked:
                 print()
             print(f"{len(dois):,} papers cited by >= {args.min} of your documents and not in the library: "
@@ -894,8 +911,7 @@ def cmd_crossref(args) -> int:
             due = crossref.registry_due(conn, dois)
             if due:
                 g = crossref.check_registry(conn, due, crossref.registry_client(),
-                                            progress=lambda done, total: print(f"\r  doi.org: {done:,}/{total:,}",
-                                                                               end="", flush=True))
+                                            progress=_counter("DOIs", "doi.org: "))
                 print(("\n" if g.asked - g.failed else "")
                       + f"doi.org asked about {g.asked:,} DOI(s) unknown to Crossref: {g.found:,} registered elsewhere"
                       + (f", {g.failed:,} failed (tried again next run)" if g.failed else ""))
@@ -1152,7 +1168,7 @@ def _run_retractions(conn, paths, args) -> int:
 
     offline = getattr(args, "offline", False)
     api = None if offline else crossref.client()
-    asked = lambda done, total: print(f"\r  Crossref: {done:,}/{total:,} DOIs", end="", flush=True)  # noqa: E731
+    asked = _counter("DOIs", "Crossref: ")
     p = purge_library(conn, paths, api, dry_run=args.dry_run, force=getattr(args, "force", False), progress=asked)
     if p.asked.asked:
         print()
@@ -1202,7 +1218,7 @@ def _run_dedupe(conn, paths, args) -> None:
     from studyapp.prep.fingerprint import update_fingerprints
 
     folder = _incoming_folder(paths, args.corpus)
-    n = update_fingerprints(conn, progress=lambda i, total: print(f"  fingerprints {i:,}/{total:,}", flush=True))
+    n = update_fingerprints(conn, progress=_every(lambda i, n: print(f"  fingerprints {i:,}/{n:,}", flush=True)))
     if n:
         print(f"  fingerprinted {n:,} library document(s)")
     r = dedupe(conn, folder, args.corpus, dry_run=args.dry_run, threshold=getattr(args, "threshold", 0.95))

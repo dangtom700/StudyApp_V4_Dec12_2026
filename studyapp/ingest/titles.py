@@ -175,7 +175,7 @@ def fill_article_titles(conn: sqlite3.Connection, paths: Paths, *, force: bool =
                          "ON CONFLICT(doc_id, stage) DO UPDATE SET text_sha256 = excluded.text_sha256",
                          (doc_id, ARTICLE_TITLES_STAGE, marker))
             conn.commit()
-        if progress and (i % 500 == 0 or i == len(todo)):
+        if progress:
             progress(i, len(todo))
     return result
 

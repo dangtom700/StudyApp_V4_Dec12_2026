@@ -163,7 +163,7 @@ def enrich_citations(conn: sqlite3.Connection, *, force: bool = False, progress=
         conn.commit()
         result.parsed += 1
         result.citations += len(found)
-        if progress and (i % 500 == 0 or i == len(todo)):
+        if progress:
             progress(i, len(todo))
     return result
 

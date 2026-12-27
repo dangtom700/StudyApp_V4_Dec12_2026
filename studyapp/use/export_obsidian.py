@@ -464,7 +464,7 @@ def export_vault(conn: sqlite3.Connection, out_dir: Path, *, pdf_dirs: PdfDirs |
             _write(path, content, result)
         generated.add(path)
         done += 1
-        if progress and (done % 500 == 0 or done == total):
+        if progress:
             progress(done, total)
 
     for c in concepts_list:

@@ -30,3 +30,16 @@ def test_read_only_and_owner_commands_take_no_lock():
     for command in ("query", "search", "stats", "concept", "tags", "cite", "missing", "recommend", "meta", "review"):
         assert command not in cli.LOCKED_COMMANDS
     assert "related" in cli.LOCKED_COMMANDS and "prompts" in cli.LOCKED_COMMANDS                                     # rewrites every document's list
+
+
+def test_progress_is_printed_every_n_documents_and_at_the_end(monkeypatch):
+    monkeypatch.setattr(cli.config, "PROGRESS_EVERY", 500)
+    shown = []
+    progress = cli._every(lambda done, total: shown.append(done))
+    for done in [*range(30, 1240, 30), 1234]:      # batches that never land on a multiple of 500
+        progress(done, 1234)
+    assert shown == [510, 1020, 1234]
+    shown.clear()
+    for done in range(1, 601):                     # the same callback on a second, shorter stage
+        progress(done, 600)
+    assert shown == [500, 600]

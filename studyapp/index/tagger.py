@@ -401,7 +401,7 @@ def tag_library(conn: sqlite3.Connection, db_path: Path, index_dir: Path, *, par
         result.tagged += 1
         result.chunk_tags += sum(len(ct) for ct in chunk_tags)
         result.doc_tags += len(rows)
-        if progress and (i % 50 == 0 or i == len(todo)):
+        if progress:
             progress(i, len(todo))
     update_concept_stats(conn)
     return result

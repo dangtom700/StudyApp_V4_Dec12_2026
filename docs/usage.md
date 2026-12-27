@@ -34,6 +34,9 @@ Settings live in `.env` at the repo root (copy [`.env.example`](../.env.example)
 | `ARTICLES_DIR`, `BOOKS_DIR` | the PDF folders, relative to `STUDYAPP_ROOT` | `articles`, `books` |
 | `BOOK_ARCHIVE_DIR` | an absolute folder where book PDFs are parked (e.g. an external drive). Books are looked for in `BOOKS_DIR` first, then here | `D:/` |
 
+Every stage prints its progress each time 1000 more documents are done, and when it finishes. To change that,
+edit `PROGRESS_EVERY` in [`studyapp/config.py`](../studyapp/config.py).
+
 A document's id is the `<sha256>` stem of its file name: the hash of its bytes when it was added. Every
 command that takes a document accepts that hash, a unique prefix of it, or a DOI.
 

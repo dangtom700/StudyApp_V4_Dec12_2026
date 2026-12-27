@@ -17,6 +17,7 @@ CHUNK_WORDS = 1000          # target chunk size, no overlap (docs/architecture.m
 CHUNK_MIN_TAIL_WORDS = 200  # a shorter last chunk is merged into the previous one
 EMPTY_TEXT_MIN_WORDS = 50   # fewer alphabetic words than this -> text_status='empty'
 BOOK_MIN_PAGES = 100        # provisional kind of a PDF without a DOI (some V3 "articles" were books)
+PROGRESS_EVERY = 1000        # every stage prints its progress each time N more documents are done
 
 
 def _read_env_file(path: Path) -> dict[str, str]:

@@ -109,10 +109,8 @@ def update_terms(conn: sqlite3.Connection, jobs: int = 0, batch: int = 50, progr
         # Commit per document: the write lock is held for one insert, never
         # while tokenizing, so an ingest running alongside is not blocked.
         conn.commit()
-        if progress and i % batch == 0:
+        if progress:
             progress(i, len(todo))
-    if progress:
-        progress(len(todo), len(todo))
     return len(todo), len(current) - len(todo)
 
 
