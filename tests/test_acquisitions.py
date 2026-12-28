@@ -416,6 +416,44 @@ def test_a_chapter_is_held_by_its_book(library):
     assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held_via is None   # not looked up
 
 
+def _page(conn, doc_id, text, page_no=1):
+    conn.execute("INSERT INTO pages(doc_id, page_no, text) VALUES (?, ?, ?)", (doc_id, page_no, text))
+
+
+def test_a_chapter_must_be_in_the_books_contents(library, tmp_path):
+    """Three library books are called 'Artificial Intelligence in Healthcare'; none is the one
+    cited, though a later page of one names the chapter (2026-12-28)."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, container, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'The rise of AI in healthcare applications', 'AI in Healthcare', 'book-chapter', '[]', "
+                    "'now')", (DEEP,))
+    _doc(library, "dc" * 32, "book", "AI in Healthcare")
+    _page(library, "dc" * 32, "Contents 1 Something else")
+    _page(library, "dc" * 32, "[7] Bohr A. The rise of AI in healthcare applications, 2020", 300)
+    held = lambda: {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]      # noqa: E731
+    assert held().held is None and held().held_via is None
+    _doc(library, "dd" * 32, "book", "AI in Healthcare")                  # the right one, second of that title
+    _page(library, "dd" * 32, "Contents 2 The rise of AI in health-\ncare applications . . . 25", 7)
+    assert (held().held, held().held_via, held().held_sure) == ("dd" * 32, "book", True)
+    export_reports(library, tmp_path / "notes", min_citers=3)
+    text = (tmp_path / "notes" / "reports" / "acquisitions.md").read_text(encoding="utf-8")
+    assert "## Maybe" not in text and "The rise of AI" in text.split("## Held under another DOI or in a book")[1]
+
+
+def test_an_article_with_its_own_doi_must_have_the_author(library):
+    """Li's 'The internet of things: a survey' (2014) is not Atzori's (2010)."""
+    library.execute("INSERT INTO crossref_works(doi, found, title, type, authors, fetched_at) VALUES "
+                    "(?, 1, 'The internet of things: a survey', 'journal-article', '[\"Li, Shancang\"]', 'now')", (DEEP,))
+    _doc(library, "dd" * 32, "article", "The Internet of Things A survey", doi="10.1016/j.comnet.2010.05.010")
+    _page(library, "dd" * 32, "The Internet of Things: A survey Luigi Atzori, Italy")
+    held = lambda: {a.doi: a for a in acquisitions(library, min_citers=3)}[DEEP]      # noqa: E731
+    assert held().held is None
+    library.execute("UPDATE pages SET text = 'The Internet of Things: A survey Shancang Li1∗'")
+    assert (held().held, held().held_sure) == ("dd" * 32, True)
+    library.execute("UPDATE pages SET text = 'garbled'")
+    library.execute("UPDATE documents SET doi = NULL WHERE doc_id = ?", ("dd" * 32,))
+    assert (held().held, held().held_sure) == ("dd" * 32, False)           # a scan: the owner decides
+
+
 def _unet(library, pages):
     library.execute("INSERT INTO crossref_works(doi, found, title, container, type, authors, fetched_at) VALUES "
                     "(?, 1, 'U-Net: Convolutional Networks for Biomedical Image Segmentation', "

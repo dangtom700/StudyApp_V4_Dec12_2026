@@ -993,7 +993,7 @@ def cmd_acquisitions(args) -> int:
         if a.thin:
             notes.append("thin: " + ", ".join(a.thin))
         if a.held:
-            notes.append(f"maybe in the library{' (its book)' if a.held_via == 'book' else ''}: {a.held[:12]}")
+            notes.append(f"{'' if a.held_sure else 'maybe '}in the library{' (its book)' if a.held_via == 'book' else ''}: {a.held[:12]}")
         if notes:
             print("        " + " · ".join(notes))
     if not any(a.title for a in items):

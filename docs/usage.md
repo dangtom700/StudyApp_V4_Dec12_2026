@@ -240,6 +240,9 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   under *Maybe in the library already*): a book or article with the same whole title (books have no DOI; a
   paper can have two, e.g. Kluwer's and Springer's, or a conference and a journal version), or, for a cited
   chapter, its book. Check those before downloading: dedupe deletes a copy of what the library has.
+  A match its own text confirms (the chapter is in the book's first 40 pages; page 1 of an article with another
+  DOI names the first author) moves to *Held under another DOI or in a book*, where there is nothing to do; one
+  the text contradicts goes back on the list.
   Titles, venues, years and authors come from `crossref`; before it has run, the text of a citing reference
   is shown. Reads only.
 - **crossref** asks Crossref for 20 DOIs per request, once a second (~3,900 papers: about 3 minutes the first

@@ -105,7 +105,8 @@ def _doi_lines(records: list[DoiRecord], doc_link) -> list[str]:
 def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, doc_link,
                        records: list[DoiRecord], retracted: int = 0, unregistered: int = 0, serial: int = 0,
                        ghost: int = 0) -> str:
-    held = [a for a in items if a.held]
+    held = [a for a in items if a.held and not a.held_sure]
+    sure = [a for a in items if a.held_sure]
     items = [a for a in items if not a.held]
     looked_up = sum(1 for a in items if a.title)
     learned = [r for r in records if r.source == "crossref-title"]
@@ -155,8 +156,7 @@ def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, 
     if held:
         lines += ["", "## Maybe in the library already", "",
                   "Papers a library document may be, though it doesn't carry the cited DOI: a document of the same "
-                  "title and kind (a book without a DOI, or the same paper under another DOI), or the book a cited "
-                  "chapter is in. Check before downloading: dedupe deletes a copy of what the library has. "
+                  "title and kind, or the book a cited chapter is in. Check before downloading: dedupe deletes a copy of what the library has. "
                   "If a document without a DOI is the paper, the command shown takes it off for good (a document "
                   "holds one DOI: one that has its own stays listed here).", ""]
         for a in held:
@@ -166,6 +166,12 @@ def _acquisitions_note(items: list[Acquisition], min_citers: int, concept_link, 
                    else f" · `studyapp meta {a.held[:12]} --doi {a.doi}`")
             lines.append(f"- [{name}](https://doi.org/{a.doi}) · cited by {a.citers} of yours → {via}"
                          f"{doc_link(a.held)}{fix}")
+    if sure:
+        lines += ["", "## Held under another DOI or in a book", "", "Nothing to do: the document's own text confirms these. "
+                  + " · ".join(f"[{_escape(a.title or a.doi)}](https://doi.org/{a.doi}) → "
+                               + ("in " if a.held_via == "book" else "") + doc_link(a.held)
+                               + (f" ({a.held_doi})" if a.held_doi and a.held_via != "book" else "")
+                               for a in sure) + ".", ""]
     if learned or owner:
         lines += ["", "## DOIs learned", "",
                   "Documents whose PDF shows no DOI on page 1, matched to a paper above by its title and first author "

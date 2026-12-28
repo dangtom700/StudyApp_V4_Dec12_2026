@@ -109,6 +109,11 @@ and the tests.
   match articles (LIME's NAACL DOI, the KDD version held). A document holds one DOI, so a paper with two
   (Kluwer/Springer, conference/journal) stays *maybe in the library*, listed apart and never offered a
   `meta --doi` that would swap its own DOI away. Ten cited DOIs end in `#`; parses strip it from now on.
+- **A title match needs the document's own text** (2026-12-28; 28 *maybe* entries checked by hand): 4 were wrong.
+  Three books are called *Artificial Intelligence in Healthcare*, none the one whose two chapters are cited (one
+  only names a chapter past its front pages, so only the first 40 count); Li's *The internet of things: a
+  survey* matched Atzori's; Shannon's paper is two DOIs of one title, and the library has part I only
+  (`OTHER_PARTS`). An author's name can't be required of scans: Akaike's page 1 reads `AI(AIKE`.
 - **Review of the report at `--min 15`** (2026-12-21, 91 papers): (1) **a DOI cut back to its journal's** passes
   the registry check, because doi.org knows the journal: `10.1002/14651858` (*Cochrane Database of Systematic
   Reviews*, 25 citers) pooled 25 different reviews (`…14651858.CD0xxxxx`), and `10.1158/1078-0432` 13. Crossref

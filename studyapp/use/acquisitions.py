@@ -36,6 +36,14 @@ A paper Crossref has no record of (arXiv's DOIs, EU reports) has no title to com
 it is held ("title") by an article whose whole title REFERENCES of the references
 citing it give.
 
+A title alone matched other works (2026-12-28), so the documents of that title are
+checked (`_evidence`): a chapter must be named in its book's first CONTENTS_PAGES pages
+(three books are called 'Artificial Intelligence in Healthcare', none the cited one),
+and an article with a DOI of its own must name the cited paper's first author on page 1
+(Li's and Atzori's 'The internet of things: a survey'). Those that pass are
+`held_sure`: there is nothing for the owner to do. An article without a DOI stays a
+"maybe" (scans garble names), for the owner to settle with `meta --doi`.
+
 Left off: retracted papers, DOIs that exist nowhere, and DOIs of a whole journal
 or series (Crossref type `journal`: the Cochrane reviews cut back to
 `10.1002/14651858` pooled 25 different reviews).
@@ -52,6 +60,7 @@ from dataclasses import dataclass, field
 
 from studyapp.corpus import crossref
 from studyapp.corpus.citations import missing
+from studyapp.corpus.doi_match import norm
 from studyapp.use.coverage import coverage
 from studyapp.use.display import display_title
 
@@ -69,6 +78,9 @@ _FOOTNOTE_RE = re.compile(r"(?<=[a-z])(?:[1-9]|[*†‡])$")      # Crossref's '
 CHAPTER_WORDS = 4           # a chapter title this long may be a library document of that whole title
 REFERENCES = 2              # references that must give a library title, for a paper without a Crossref record
 REFERENCE_WORDS = 3         # ... of this many words ...
+CONTENTS_PAGES = 40         # where a book lists its chapters
+# Not the document of the same title: part II of Shannon's paper (October 1948); the library has part I
+OTHER_PARTS = frozenset({"10.1002/j.1538-7305.1948.tb00917.x"})
 REFERENCE_CHARS = 20        # ... and letters: 'Deep learning' is in too many references
 
 
@@ -89,6 +101,7 @@ class Acquisition:
     thin: list[str] = field(default_factory=list)          # of those, the ones with no substantive book
     held: str | None = None                 # doc_id of a library document that may be it
     held_via: str | None = None             # "title" (same title and kind) | "book" (a chapter's book)
+    held_sure: bool = False                 # its text confirms it: the book lists the chapter, or page 1 the author
     held_doi: str | None = None             # that document's own DOI: the paper under another DOI
 
 
@@ -116,47 +129,47 @@ class _Titles:
     Perspectives on Complex Systems' for '... Systems - New findings and approaches')."""
 
     def __init__(self, conn: sqlite3.Connection):
-        self.full: dict[tuple[str, str], str] = {}
-        self.short: dict[tuple[str, str], str] = {}
+        self.full: dict[tuple[str, str], list[str]] = {}       # several documents may share a title
+        self.short: dict[tuple[str, str], list[str]] = {}
         for doc_id, kind, title in conn.execute("SELECT doc_id, kind, title FROM documents ORDER BY doc_id"):
             full, short = _title_keys(title or "")
             for k in full:
-                self.full.setdefault((kind, k), doc_id)
+                self.full.setdefault((kind, k), []).append(doc_id)
             for k in short:
-                self.short.setdefault((kind, k), doc_id)
+                self.short.setdefault((kind, k), []).append(doc_id)
         self.books = sorted(k for kind, k in self.full if kind == "book")
 
-    def find(self, kind: str, title: str) -> str | None:
+    def find(self, kind: str, title: str) -> list[str]:
         full, short = _title_keys(title)
         if kind != "book":
-            return next((self.full[(kind, k)] for k in full if (kind, k) in self.full), None)
+            return next((self.full[(kind, k)] for k in full if (kind, k) in self.full), [])
         for k in full:
             hit = self.full.get((kind, k)) or self.short.get((kind, k))
             if hit:
                 return hit
         hit = next((self.full[(kind, k)] for k in short if (kind, k) in self.full), None)
-        return hit or next(filter(None, (self._starting(k) for k in full)), None)
+        return hit or next(filter(None, (self._starting(k) for k in full)), [])
 
-    def whole(self, title: str) -> str | None:
-        """An article or book of exactly this title, if it has CHAPTER_WORDS words or more:
+    def whole(self, title: str) -> list[str]:
+        """The articles or books of exactly this title, if it has CHAPTER_WORDS words or more:
         a chapter downloaded alone, or a volume filed under the chapter it was got for."""
         for k in _title_keys(title)[0]:
             if len(k.split()) >= CHAPTER_WORDS:
                 hit = self.full.get(("article", k)) or self.full.get(("book", k))
                 if hit:
                     return hit
-        return None
+        return []
 
-    def _starting(self, key: str) -> str | None:
+    def _starting(self, key: str) -> list[str]:
         """The one library book whose title starts with `key` and goes on, if just one does."""
         if len(key.split()) < PREFIX_WORDS:
-            return None
+            return []
         found: set[str] = set()
         for k in self.books[bisect.bisect_left(self.books, key + " "):]:
             if not k.startswith(key + " "):
                 break
-            found.add(self.full[("book", k)])
-        return found.pop() if len(found) == 1 else None
+            found.update(self.full[("book", k)])
+        return list(found) if len(found) == 1 else []
 
 
 class _References:
@@ -186,6 +199,38 @@ class _References:
             if sum(1 for t in refs if whole.search(t)) >= REFERENCES:
                 return doc_id
         return None
+
+
+def _evidence(conn: sqlite3.Connection, doc_id: str, work: crossref.Work, via: str) -> bool | None:
+    """Whether a document of the right title holds `work`, by its own text: True, False, or
+    None when it can't tell (no text, no author on record, an article without a DOI)."""
+    doi, status = conn.execute("SELECT doi, text_status FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    if status != "ok":
+        return None
+    if via == "book":
+        pages = [t or "" for (t,) in conn.execute(
+            "SELECT text FROM pages WHERE doc_id = ? AND page_no <= ? ORDER BY page_no", (doc_id, CONTENTS_PAGES))]
+        run = "".join(norm(" ".join(pages)).split())      # joined: a contents line breaks anywhere
+        return "".join(norm(work.title or "").split()) in run if run else None
+    if not doi:
+        return None
+    page = conn.execute("SELECT text FROM pages WHERE doc_id = ? AND page_no = 1", (doc_id,)).fetchone()
+    surname = norm(work.authors[0].split(",")[0]).split()[-1:] if work.authors else []
+    if not surname or not page or not page[0]:
+        return None
+    return surname[0] in {w.rstrip("0123456789") for w in norm(page[0]).split()}      # "Selvaraju1": a footnote mark
+
+
+def _held(conn: sqlite3.Connection, docs: list[str], work: crossref.Work, via: str) -> tuple[str | None, bool]:
+    """(the document of `docs` that may be `work`, whether its text confirms it)."""
+    maybe = None
+    for d in docs:
+        found = _evidence(conn, d, work, via)
+        if found:
+            return d, True
+        if found is None and maybe is None:
+            maybe = d
+    return maybe, False
 
 
 def retracted_missing(conn: sqlite3.Connection, min_citers: int = 5) -> list:
@@ -260,15 +305,19 @@ def acquisitions(conn: sqlite3.Connection, min_citers: int = 5, top: int | None 
             a.title, a.container, a.year, a.type, a.authors, a.cited_by = (
                 titles[0] if titles else None, w.container, w.year, w.type, w.authors, w.cited_by)
             kind = "book" if w.type in BOOK_TYPES else "article" if w.type in ARTICLE_TYPES else None
-            if kind and titles:
-                a.held, a.held_via = next(filter(None, (library.find(kind, t) for t in titles)), None), "title"
+            docs: list[str] = []
+            if m.doi in OTHER_PARTS:
+                pass
+            elif kind and titles:
+                docs, a.held_via = next(filter(None, (library.find(kind, t) for t in titles)), []), "title"
             elif w.type == "book-chapter":
-                a.held, a.held_via = library.find("book", w.container) if w.container else None, "book"
-                if not a.held and titles:    # the container may be a series ('Lecture Notes in Computer Science')
-                    a.held, a.held_via = next(filter(None, (library.whole(t) for t in titles)), None), "title"
-                    if a.held and (conn.execute("SELECT page_count FROM documents WHERE doc_id = ?", (a.held,))
+                docs, a.held_via = library.find("book", w.container) if w.container else [], "book"
+                if not docs and titles:      # the container may be a series ('Lecture Notes in Computer Science')
+                    docs, a.held_via = next(filter(None, (library.whole(t) for t in titles)), []), "title"
+                    if docs and (conn.execute("SELECT page_count FROM documents WHERE doc_id = ?", (docs[0],))
                                    .fetchone()[0] or 0) > CHAPTER_PAGES:
                         a.held_via = "book"      # the volume, filed under the chapter it was got for
+            a.held, a.held_sure = _held(conn, docs, w, a.held_via)
         else:
             a.held, a.held_via = references.find(m.doi), "title"
         if a.held:
