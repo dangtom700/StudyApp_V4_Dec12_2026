@@ -16,6 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+synth = ["onnxruntime", "tokenizers>=1"]      # optional: the entailment model of `studyapp synth`
 
 [project.scripts]
 studyapp = "studyapp.cli:main"

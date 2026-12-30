@@ -1114,6 +1114,136 @@ def cmd_dossier(args) -> int:
     return 0
 
 
+def cmd_synth(args) -> int:
+    from studyapp.synth import nli
+    from studyapp.synth.note import note_path, read_ticks, save_ticks, write_note
+    from studyapp.synth.pipeline import NotVerbatim, question_key, store, synthesize
+    from studyapp.use.query import load_index
+
+    paths = load_paths()
+    vault = args.vault or paths.root / "notes"
+    models = nli.model_dir(paths.db)
+    if args.get_models:
+        n = nli.download(models, progress=lambda name: print(f"downloading {name} ...", flush=True))
+        print(f"{'installed' if n else 'already installed'}: {models}")
+        return 0
+    if args.eval:
+        return _synth_eval(paths, vault)
+    if not args.question:
+        print("give a question in quotes (or --eval, --get-models)")
+        return 1
+    model = None
+    if not args.no_nli:
+        try:
+            model = nli.Nli(models)
+        except nli.NoModel as e:
+            print(f"without the entailment model: {e}")
+    conn = db.connect(paths.db)
+    try:
+        path = note_path(vault, " ".join(args.question.split()), args.about)
+        key = question_key(args.question, args.about)
+        if n := save_ticks(conn, key, *read_ticks(path, key)):
+            print(f"{n} ticks read from the note")
+        try:
+            s = synthesize(conn, load_index(paths.db.parent / "vectors"), args.question, about=args.about, also=args.also, nli=model,
+                           find_ideas=not args.no_ideas, progress=lambda what: print(f"{what} ...", flush=True))
+        except NotVerbatim as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        path, status = write_note(conn, s, vault)
+        if status != "skipped":
+            store(conn, s)
+    finally:
+        conn.close()
+    print(f"{len(s.claims)} claims from {len({c.doc_id for c in s.claims})} documents in {len(s.themes)} themes; "
+          f"{len(s.contrasts)} stated trade-offs, {len(s.gaps)} gaps, {len(s.ideas)} ideas")
+    if status == "skipped":
+        print(f"not written: {path} is your own file (no marker line); rename it and run again")
+        return 1
+    print(f"{status}: {path}")
+    return 0
+
+
+def _synth_eval(paths, vault) -> int:
+    from studyapp.synth.evidence import Abstracts, retrieve
+    from studyapp.synth.goldset import gold_sets, recall
+    from studyapp.synth.question import decompose
+    from studyapp.use.query import load_index, rank
+
+    conn = db.connect_readonly(paths.db)
+    try:
+        gold = gold_sets(conn, vault)
+        if not gold:
+            print(f"no synthesis note of yours with a question and linked articles in {vault / 'syntheses'}")
+            return 1
+        index, abstracts, at = load_index(paths.db.parent / "vectors"), Abstracts(conn), (20, 50, 80, 150)
+        print("recall of the articles you chose, in the first " + " / ".join(map(str, at)) + ":")
+        total = {"query": [0.0] * len(at), "synth": [0.0] * len(at)}
+        for g in gold:
+            print(f"\n{g.name} ({len(g.docs)} articles)")
+            text = f"{g.about or ''} {g.question}".strip()
+            runs = {"query": [h.doc_id for h in rank(index, conn, text, top=max(at), kind="article", passages=0).hits],
+                    "synth": [d.doc_id for d in retrieve(conn, index, decompose(conn, g.question, g.about), abstracts=abstracts,
+                                                         pool={"article": max(at)}, chunks=False).docs]}
+            for name, ranked in runs.items():
+                r = [recall(ranked, g.docs, n) for n in at]
+                total[name] = [a + b for a, b in zip(total[name], r)]
+                print(f"  {name}: " + " / ".join(f"{x:.2f}" for x in r))
+        print("\nmean")
+        for name, r in total.items():
+            print(f"  {name}: " + " / ".join(f"{x / len(gold):.2f}" for x in r))
+    finally:
+        conn.close()
+    return 0
+
+
+def cmd_ideas(args) -> int:
+    from studyapp.index.tagger import load_lexicon
+    from studyapp.synth.discover import evaluate, ideas
+    from studyapp.synth.pipeline import with_quotes
+    from studyapp.use.display import display_title
+    from studyapp.vocab.build import find_concept
+
+    conn = db.connect_readonly(load_paths().db)
+    try:
+        if args.eval:
+            r = evaluate(conn, args.year)
+            print(f"graph of {r.before:,} articles before {args.year}; {r.links:,} of {r.pairs:,} unlinked pairs were linked by "
+                  f"{r.after:,} articles of {args.year} (chance: {r.links / max(1, r.pairs):.2%})")
+            print(f"{'score':<12}{'P@100':>8}{'P@1000':>8}{'matched AUC':>13}{'P@10 per concept':>18}")
+            for name, p100, p1000, auc, seed in r.rows:
+                print(f"{name:<12}{p100:>8.2f}{p1000:>8.3f}{auc:>13.3f}{seed:>18.3f}")
+            print("matched AUC compares pairs of equal popularity: 0.5 is chance")
+            return 0
+        if not args.concept:
+            print("give a concept (or --eval)")
+            return 1
+        ids = []
+        for text in args.concept:
+            cid = find_concept(conn, text)
+            if cid is None:
+                print(f"no concept has the label {text!r} (try `studyapp concept`)")
+                return 1
+            ids.append(cid)
+        labels = dict(conn.execute("SELECT concept_id, pref_label FROM concepts"))
+        found = ideas(conn, ids[:1], target=ids[1] if len(ids) > 1 else None, top=args.top)
+        if not found:
+            print("nothing: the concept needs at least 3 keyword articles and shared neighbours")
+            return 0
+        titles = dict(conn.execute("SELECT doc_id, title FROM documents"))
+        for n, i in enumerate(with_quotes(conn, found, load_lexicon(conn)) if args.quotes else found, 1):
+            print(f"{n:>3}. {labels[i.a]} ~ {labels[i.c]}  (score {i.plausibility:.2f}; "
+                  f"{'10 or more' if i.together >= 10 else i.together} passages name both)")
+            print(f"      via {', '.join(labels[b] for b, _ in i.bridges) or 'nothing they share'}")
+            for b, x, y in i.quotes:
+                for c in (x, y):
+                    print(f"      [{labels[b]}] \"{c.text}\" - {display_title(titles.get(c.doc_id), c.doc_id)[:70]}"
+                          + (f", p. {c.page}" if c.page is not None else ""))
+    finally:
+        conn.close()
+    return 0
+
+
 def cmd_flashcards(args) -> int:
     from studyapp.use.export_reports import concept_note_names
     from studyapp.use.flashcards import cards, write_anki
@@ -1393,7 +1523,7 @@ def cmd_stats(args) -> int:
 LOCKED_COMMANDS = frozenset({
     "add", "dedupe", "compress", "hash", "ingest", "enrich", "vectors", "titles", "sweep",
     "vocab", "profiles", "define", "tag", "related", "eval", "fts", "export", "prompts", "reports", "crossref",
-    "import-legacy", "retracted",
+    "synth", "import-legacy", "retracted",
 })
 
 
@@ -1557,6 +1687,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--settings", type=int, default=8, help="settings shown; the rest go under Other settings (default: 8)")
     p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
     p.set_defaults(func=cmd_dossier)
+
+    p = sub.add_parser("synth", help="evidence for a question: quotes with their pages, by theme, with trade-offs, gaps and ideas "
+                                     "(notes/syntheses/evidence)")
+    p.add_argument("question", nargs="?", help="the question, in quotes")
+    p.add_argument("--about", help="the concept the question takes for granted (\"model predictive control\")")
+    p.add_argument("--also", help="other words for what is asked (\"fatigue, ageing, durability\")")
+    p.add_argument("--no-nli", action="store_true", help="don't use the entailment model")
+    p.add_argument("--no-ideas", action="store_true", help="leave out the ideas section")
+    p.add_argument("--eval", action="store_true", help="how many articles of your own synthesis notes the search finds")
+    p.add_argument("--get-models", action="store_true", help="download the entailment model once (253 MB, from Hugging Face)")
+    p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
+    p.set_defaults(func=cmd_synth)
+
+    p = sub.add_parser("ideas", help="connections your articles never make: concepts that share neighbours but no article")
+    p.add_argument("concept", nargs="*", help="a concept; with a second one, what bridges the two")
+    p.add_argument("--top", type=int, default=10, help="how many (default: 10)")
+    p.add_argument("--quotes", action="store_true", help="a sentence for each half of the connection (slower)")
+    p.add_argument("--eval", action="store_true", help="time split: do the scores find links that appeared later?")
+    p.add_argument("--year", type=int, default=2026, help="with --eval: links first made in this year (default: 2026)")
+    p.set_defaults(func=cmd_ideas)
 
     p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, "
                                        "trends, reading queue); store the queue's ticks")
