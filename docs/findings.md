@@ -159,6 +159,12 @@ and the tests.
   under a 2020 download name (cover and page 2 say 2022), and the NIST *AI RMF 1.0* held as an article; both
   were listed. Only 8 of 10,225 DOI-less documents show a DOI on page 2, so page 2 isn't read (an article's
   page 2 can cite other DOIs): `meta --doi` and `--title` fixed both.
+- **Crossref titles use a dash before a subtitle too** (2026-12-30): *Climate Change 2021 – The Physical Science
+  Basis* (#1 on the list) was held as *Climate Change 2021*, and book titles were cut at a colon only. Its two
+  listed chapters were held as well. Its DOI is on page 2 (see above): `meta --doi`.
+- **A wrongly named download blocks the right one** (2026-12-30): the 2022 FAO report came as `… Aquaculture
+  2020.pdf`. That name is recorded, and the DOI is on page 2, so dedupe's filename tier would delete a real 2020
+  edition of the same name. Save it under another name.
 - **A second download of a compressed file isn't recognised by its hash** (2026-12-25): the `doc_id` is the hash of
   the compressed bytes, so the original's is lost. 18 documents were in the library twice, four of them from that
   day's run (*Independent Thoughts and Exploration in Physics*, both books); the pairs' stored texts are identical,

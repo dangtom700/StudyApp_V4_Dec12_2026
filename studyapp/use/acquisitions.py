@@ -73,6 +73,7 @@ ARTICLE_TYPES = {"journal-article", "proceedings-article"}
 PREFIX_WORDS = 4            # a book title this long may stand for a library book that adds a subtitle
 _LIBGEN_RE = re.compile(r" - (?P<title>.+?) \(\d{4}\b")      # "Authors - Title (2021, Publisher) - libgen.li"
 _SERIES_RE = re.compile(r"^\[[^\]]*\]\s*")                   # "[Advances in Industrial Control] ..."
+_SUBTITLE_RE = re.compile(r":|\s[\u2013\u2014]\s")          # "Climate Change 2021 – The Physical Science Basis"
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _FOOTNOTE_RE = re.compile(r"(?<=[a-z])(?:[1-9]|[*†‡])$")      # Crossref's 'Toward A Unified View1'; not 'CO2'
 CHAPTER_WORDS = 4           # a chapter title this long may be a library document of that whole title
@@ -117,7 +118,7 @@ def _title_keys(title: str) -> tuple[set[str], set[str]]:
     forms = {title, _FOOTNOTE_RE.sub("", title)} | ({m["title"]} if m else set())
     keep = lambda keys: {k for k in keys if len(k.split()) >= 2}      # noqa: E731
     full = keep(_norm(f) for f in forms)
-    return full, keep(_norm(f.split(":")[0]) for f in forms) - full
+    return full, keep(_norm(part) for f in forms for part in (f.split(":")[0], _SUBTITLE_RE.split(f)[0])) - full
 
 
 class _Titles:

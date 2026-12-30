@@ -378,6 +378,18 @@ def test_maybe_in_library_drops_a_subtitle_on_one_side_only(library):
         ITEMS["10.1007/978-3-662-fc"]["title"] = ["Fuel Cell Fundamentals"]
 
 
+def test_a_dash_starts_a_subtitle_too(library):
+    """'Climate Change 2021 – The Physical Science Basis' was held as 'Climate Change 2021' and listed (2026-12-30)."""
+    ITEMS["10.1007/978-3-662-fc"]["title"] = ["Fuel Cell Fundamentals \u2013 Catalysis: A Report"]
+    try:
+        crossref.lookup(library, [FCBOOK], _client(FakeCrossref()))
+        assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held == "b0" * 32
+        library.execute("UPDATE documents SET title = 'Fuel Cell Fundamentals \u2013 Membranes' WHERE doc_id = ?", ("b0" * 32,))
+        assert {a.doi: a for a in acquisitions(library, min_citers=3)}[FCBOOK].held is None
+    finally:
+        ITEMS["10.1007/978-3-662-fc"]["title"] = ["Fuel Cell Fundamentals"]
+
+
 def test_an_article_needs_its_whole_title(library):
     """'Microplastics in the Marine Environment: A Review of the Methods ...' (Hidalgo-Ruz
     2012) is not 'Microplastics in the marine environment' (Andrady 2011): seen 2026-12-19."""
