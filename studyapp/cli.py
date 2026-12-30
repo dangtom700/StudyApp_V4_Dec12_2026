@@ -1658,7 +1658,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_crossref)
 
     p = sub.add_parser("acquisitions", help="papers to get next: cited most by your documents, core topics first")
-    p.add_argument("--min", type=int, default=5, help="cited by at least N documents (default: 5)")
+    p.add_argument("--min", type=int, default=6, help="cited by at least N documents (default: 6)")
     p.add_argument("--top", type=int, default=30, help="list the top N (default: 30)")
     p.add_argument("--csv", type=Path, help="write every paper to this CSV file instead")
     p.set_defaults(func=cmd_acquisitions)
@@ -1711,7 +1711,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("reports", help="write the report notes into the vault (notes/reports: coverage, acquisitions, "
                                        "trends, reading queue); store the queue's ticks")
     p.add_argument("--vault", type=Path, help="vault folder (default: <STUDYAPP_ROOT>/notes)")
-    p.add_argument("--min", type=int, default=5, help="acquisitions: papers cited by at least N documents (default: 5)")
+    p.add_argument("--min", type=int, default=6, help="acquisitions: papers cited by at least N documents (default: 6)")
     p.set_defaults(func=cmd_reports)
 
     p = sub.add_parser("fts", help="index chunk text for full-text search (M4; incremental)")

@@ -155,7 +155,7 @@ studyapp missing [--min 5] [--top 50] [--csv FILE]   the papers your documents c
 
 ```
 studyapp coverage [--top 30] [--flag F] [--csv FILE]   concepts with high demand and few substantive sources
-studyapp reports [--vault DIR] [--min 5]        🔒 notes/reports/: coverage, acquisitions, trends and the reading queue, linked to the concept notes
+studyapp reports [--vault DIR] [--min 6]        🔒 notes/reports/: coverage, acquisitions, trends and the reading queue, linked to the concept notes
 ```
 
 - **coverage** ranks every active concept by *demand* (articles whose authors chose it as a keyword)
@@ -260,7 +260,7 @@ studyapp ideas --eval [--year 2026]             would older articles have predic
 ```
 studyapp crossref [--min 5] [--force] [--offline]   🔒 look up the missing papers on Crossref (asked once, cached),
                                                        then learn the DOIs of the ones you downloaded
-studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ranked for buying
+studyapp acquisitions [--min 6] [--top 30] [--csv FILE]   the missing papers ranked for buying
 ```
 
 - **acquisitions** starts from `missing` (cited by at least `--min` of your documents, not in the library) and
@@ -299,8 +299,8 @@ studyapp acquisitions [--min 5] [--top 30] [--csv FILE]   the missing papers ran
   book or article of its whole title (U-Net's container is the series *Lecture Notes in Computer Science*).
   One over 100 pages is the chapter's volume (the library's *U-Net …* is the 801-page MICCAI 2015 volume): it
   is shown as *its book*, with no `meta --doi` command, as the chapter's DOI isn't the volume's.
-- `acquisitions.md` lists papers cited by at least 5 documents (`reports --min`, the same default as `acquisitions`
-  and `crossref`), the top 200 in full. A paper Crossref has no record of (arXiv, EU reports) is *maybe in
+- `acquisitions.md` lists papers cited by at least 6 documents (`reports --min`, the same default as `acquisitions`;
+  `crossref` looks up those cited by 5, so all of them are covered), the top 100 in full. A paper Crossref has no record of (arXiv, EU reports) is *maybe in
   the library* when two references citing it give the whole title of an article you have.
 - **Downloaded a paper from the list but it stays on it?** Its PDF shows no DOI on page 1 (classic papers
   print none, Science Advances prints it on the last page). An arXiv PDF gets arXiv's DOI from the
