@@ -106,5 +106,5 @@ The numbers are in [findings](../../findings.md#synthesis-and-idea-discovery).
 
 - **Dropped after measuring:** sub-queries from broader/narrower concepts, the reranker, the negation and differing-figures rules, citation paths and a "surprise" score for ideas.
 - **Added:** abstracts as a search channel, feedback from the first results, and a section of trade-offs the authors state themselves, which proved more useful than detected conflicts.
-- **Changed:** themes use SVD + Ward instead of average linkage; the 80 articles and 15 books read are a fixed pool, with no early stop; gaps don't use the coverage flags; the note's options are `--about` and `--also` instead of `--top`.
+- **Changed:** themes use SVD + Ward instead of average linkage; the 80 articles and 15 books read are a fixed pool, and neighbour rounds stop when one changes under 5% of it; gaps don't use the coverage flags; the note's options are `--about` and `--also` instead of `--top`.
 - **Ideas** beat popularity only slightly, so the note calls them leads and shows how many passages already name both.
