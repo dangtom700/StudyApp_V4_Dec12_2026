@@ -169,7 +169,18 @@ and the tests.
 - **Papers without a Crossref record had no title to match** (2026-12-25): ResNet and GAN, cited by their arXiv DOIs
   and held under others, stayed on the list. They are now matched by the title that two or more references give whole.
 - **A PDF from *Science* can open on the end of the previous article**, its own title below the 40 lines
-  `doi_match` reads (*Electric Field Effect ...*, #3 on the list though held): set with `meta --doi`.
+  `doi_match` read then (*Electric Field Effect ...*, #3 on the list though held): set with `meta --doi`.
+- **A title is often low on page 1's text** (2026-12-30): some PDFs hold the body columns before the title (*Nature*,
+  *Nature Reviews*, *Climate Research*), scans split it over 5–8 lines, and a footnote mark sticks to the surname
+  (`Nitta1`). 12 held papers had no DOI for such reasons; reading all of page 1 finds 8 of them, with no wrong match
+  among the 255 DOI-less articles. Not found: garbled scans (*Bagging predictors*, `BBEIMAN`; *Projector
+  augmented-wave method*), Otsu (page 1 opens on another article) and books: set with `meta --doi`. Below
+  line 40 the author must follow the title: the *Nearest Neighbor* scan opens on the previous article's references,
+  one of them a listed paper (Miller, *The magical number seven*), author first. Titles under 4 words keep the old limits, as *Q-learning* and *Smart manufacturing* fill lines of other papers.
+- **A valid DOI on page 1 may be another paper's** (2026-12-30): the previous article's, on the shared page
+  (two *Science* papers, one *NEJM*), one cited in the abstract (*Three pillars of sustainability*), or the
+  volume's, its chapter suffix split off (`10.1007/978-3-319-46448-0 2`, SSD). Set with `meta --doi`; ingest still
+  takes the first DOI. The report's *Held under another DOI* section is where they show.
 - **A notice prints the original paper's DOI, often first** (2026-12-24): Elsevier's corrigenda, errata, withdrawal
   notices and comments carry `DOI of original article: https://doi.org/…`, and page-1 extraction took it. 56 of the
   60 articles with that marker held a wrong DOI, 17 of them full *European Journal of Control* papers whose

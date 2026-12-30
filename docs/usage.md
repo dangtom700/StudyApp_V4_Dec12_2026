@@ -307,8 +307,8 @@ studyapp acquisitions [--min 6] [--top 30] [--csv FILE]   the missing papers ran
   `arXiv:1706.03762v7 [cs.CL]` stamp in its margin; `crossref` also reads page 1 again, once, for articles
   ingested before a page-1 rule changed (no DOI, the DOI marked `DOI of original article` in a corrigendum, or a misread one such as `10.1115/1.1648308#`) and prints
   each change as `page 1: … -> …`. After the lookup, `crossref`
-  (with `--offline` too) gives a DOI-less article the DOI of a listed paper whose title fills whole lines near
-  the top of its page 1 and whose first author's surname is on that page; it then leaves the list, and
+  (with `--offline` too) gives a DOI-less article the DOI of a listed paper whose title fills whole lines of
+  its page 1 (near the top, for a title under 4 words) and whose first author's surname is on that page; it then leaves the list, and
   `acquisitions.md` lists it under *DOIs learned*. A wrong one: `studyapp meta <hash> --doi none`. Books, and
   papers Crossref doesn't know, get theirs by hand (the *Maybe in the library already* section prints the
   command for a document without a DOI): `studyapp meta <hash> --doi 10.1201/9781003333760`.

@@ -23,8 +23,12 @@ Ingest applies it after every re-extraction (it rewrites documents.doi from page
 
 The matcher (`learn_dois`, run by `studyapp crossref`, offline too) gives a DOI-less
 article the DOI of a cached Crossref record (a paper the library cites but lacks) when
-the record's title fills whole lines near the top of page 1 and its first author's
-family name is on that page. Whole lines, not a substring: on the real library a
+the record's title fills whole lines of page 1 and its first author's family name is on
+that page. A title of LONG_TITLE words may be anywhere on it: some journals' PDFs hold the
+body columns before the title (Nature, Climate Research; 2026-12-30). A shorter one must be
+near the top: 'Q-learning' and 'Smart manufacturing' also fill lines of other papers.
+Below the top the author must follow the title, as a reference names the author first.
+Whole lines, not a substring: on the real library a
 substring test matched 10 wrong papers (the book "Model predictive control" inside
 paper titles), whole lines none of 125. Books are left to the owner (`meta --doi`):
 on books the same rule matched mostly wrong records.
@@ -41,8 +45,12 @@ from datetime import datetime, timezone
 
 DoiRow = tuple[str | None, str]       # (doi, source)
 
-HEAD_LINES = 40                       # non-empty lines of page 1 where a title block may be
-BLOCK_LINES = 4                       # a title wraps over at most this many lines
+HEAD_LINES = 40                       # non-empty lines of page 1 where a short title may be
+BLOCK_LINES = 4                       # a short title wraps over at most this many lines
+LONG_TITLE = 4                        # a title of this many words may be anywhere on page 1 ...
+LONG_BLOCK_LINES = 8                  # ... over this many lines (a scan's text may put a word per line)
+AUTHOR_LINES = 5                      # below HEAD_LINES the author must be in the lines after the title:
+                                      # a reference (the previous article's list) names the author before it
 _TAG_RE = re.compile(r"<[^>]*>")      # Crossref titles carry markup: <i>, <scp>, MathML
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -143,12 +151,21 @@ def _records(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str, str]]]:
     return out
 
 
+def page_words(page: str) -> set[str]:
+    """The words of a page, for finding a surname: without the footnote mark run onto it ("Nitta1")."""
+    return {w.rstrip("0123456789") for w in norm(page).split()}
+
+
 def _blocks(page: str):
-    lines = [n for n in (norm(line) for line in page.split("\n")) if n][:HEAD_LINES]
+    """(a run of whole lines that may be a title, the text its author must be in): the page,
+    or, below HEAD_LINES, the AUTHOR_LINES after the title."""
+    lines = [n for n in (norm(line) for line in page.split("\n")) if n]
     for i in range(len(lines)):
-        for k in range(1, BLOCK_LINES + 1):
-            if i + k <= len(lines):
-                yield " ".join(lines[i:i + k])
+        for k in range(1, min(LONG_BLOCK_LINES, len(lines) - i) + 1):
+            block = " ".join(lines[i:i + k])
+            if len(block.split()) < LONG_TITLE and (i + k > HEAD_LINES or k > BLOCK_LINES):
+                continue
+            yield block, page if i + k <= HEAD_LINES else "\n".join(lines[i + k:i + k + AUTHOR_LINES])
 
 
 def learn_dois(conn: sqlite3.Connection) -> MatchResult:
@@ -164,9 +181,8 @@ def learn_dois(conn: sqlite3.Connection) -> MatchResult:
         "AND d.doc_id NOT IN (SELECT doc_id FROM doc_doi) ORDER BY d.doc_id").fetchall()
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for doc_id, title, page in docs:
-        words = set(norm(page).split())
-        hits = {(doi, ctitle) for b in _blocks(page) for doi, surname, ctitle in records.get(b, ())
-                if surname in words}
+        hits = {(doi, ctitle) for b, near in _blocks(page) for doi, surname, ctitle in records.get(b, ())
+                if surname in page_words(near)}
         if len({doi for doi, _ in hits}) > 1:
             result.ambiguous.append(doc_id)
         elif hits:

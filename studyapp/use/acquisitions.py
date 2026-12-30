@@ -60,7 +60,7 @@ from dataclasses import dataclass, field
 
 from studyapp.corpus import crossref
 from studyapp.corpus.citations import missing
-from studyapp.corpus.doi_match import norm
+from studyapp.corpus.doi_match import norm, page_words
 from studyapp.use.coverage import coverage
 from studyapp.use.display import display_title
 
@@ -218,7 +218,7 @@ def _evidence(conn: sqlite3.Connection, doc_id: str, work: crossref.Work, via: s
     surname = norm(work.authors[0].split(",")[0]).split()[-1:] if work.authors else []
     if not surname or not page or not page[0]:
         return None
-    return surname[0] in {w.rstrip("0123456789") for w in norm(page[0]).split()}      # "Selvaraju1": a footnote mark
+    return surname[0] in page_words(page[0])
 
 
 def _held(conn: sqlite3.Connection, docs: list[str], work: crossref.Work, via: str) -> tuple[str | None, bool]:

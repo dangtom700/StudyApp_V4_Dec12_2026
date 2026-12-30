@@ -112,11 +112,44 @@ def test_learns_a_title_split_over_two_lines_with_the_author(lib):
 @pytest.mark.parametrize("page, case", [
     (PAGE.replace("LEO BREIMAN", "LEO SMITH"), "author missing"),
     (PAGE.replace("Random\nForests", "Random Forests and more"), "title only part of a line"),
-    ("\n".join(f"line {i}" for i in range(40)) + "\n" + PAGE, "past line 40"),
+    ("\n".join(f"line {i}" for i in range(40)) + "\n" + PAGE, "a short title past line 40"),
 ])
 def test_no_match(lib, page, case):
     set_page(lib, RF_DOC, page)
     assert learn_dois(lib).learned == [], case
+
+
+LONG, LONG_DOI = "Li-ion battery materials: present and future", "10.1016/j.mattod.2014.10.040"
+BODY = "\n".join(f"line {i}" for i in range(60)) + "\n"
+
+
+@pytest.mark.parametrize("page, case", [
+    ("Li-ion battery materials: present and\nfuture\nNaoki Nitta1,3, Feixiang Wu1,2", "footnote digits on the surname"),
+    (BODY + LONG + "\nNaoki Nitta", "below the body text, as some journals' PDFs order it"),
+    ("Li-ion\nbattery\nmaterials:\npresent\nand\nfuture\nNaoki Nitta", "a line per word"),
+])
+def test_learns_a_long_title_anywhere_on_page_1(v4, page, case):
+    add_record(v4, LONG_DOI, LONG, ["Nitta, Naoki"])
+    add_doc(v4, RF_DOC, page)
+    assert [x.doi for x in learn_dois(v4).learned] == [LONG_DOI], case
+
+
+@pytest.mark.parametrize("page", [
+    BODY + "as shown in " + LONG + "\nNaoki Nitta",           # part of a line
+    BODY + LONG + "\nSomebody Else",                          # not its author
+    BODY + "N. Nitta,\n" + LONG + "\nMater. Today\n18, 252\n2015\nA. Next",      # a reference: author first
+])
+def test_a_long_title_still_needs_whole_lines_and_the_author(v4, page):
+    add_record(v4, LONG_DOI, LONG, ["Nitta, Naoki"])
+    add_doc(v4, RF_DOC, page)
+    assert learn_dois(v4).learned == []
+
+
+def test_a_short_title_does_not_match_over_many_lines(v4):
+    add_record(v4, "10.1/iot", "Internet Things Survey", ["Li, Shancang"])
+    add_doc(v4, RF_DOC, "Internet\nThings\nSurvey\nS. Li")
+    add_doc(v4, OTHER_DOC, BODY + "Internet Things Survey\nS. Li")
+    assert [x.doc_id for x in learn_dois(v4).learned] == [RF_DOC]
 
 
 def test_books_records_and_documents_with_a_doi_or_owner_row_are_skipped(lib):
