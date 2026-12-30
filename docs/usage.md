@@ -225,6 +225,36 @@ studyapp dossier <concept> [--per 15] [--settings 8] [--vault DIR]   a note of q
   the marker line: a rerun keeps it. Reads the DB only, ~10 s.
   `studyapp dossier MPC` · `studyapp dossier "PEM fuel cell" --settings 15`
 
+### Evidence for a question, and ideas
+
+```
+studyapp synth "<question>" [--about TOPIC] [--also WORDS] [--no-nli] [--no-ideas] [--vault DIR]
+                                                🔒 a note of quotes that answer it (notes/syntheses/evidence)
+studyapp synth --get-models                     🔒 once: download the entailment model (~250 MB)
+studyapp synth --eval                           🔒 how many articles of your own syntheses the search finds
+studyapp ideas <concept> [<concept>] [--top N] [--quotes]   concepts your articles never pair, and what joins them
+studyapp ideas --eval [--year 2026]             would older articles have predicted that year's new pairs?
+```
+
+- **synth** writes `notes/syntheses/evidence/<Topic> - <Question>.md`, in about a minute. It writes no prose:
+  every sentence in quotation marks is a document's own text with its page, checked against the stored text
+  before the note is written (PDF line-break hyphens stay: *degrada- tion*). Sections: *At a glance* (paper,
+  year, setting, finding), themes, trade-offs the authors state, possible conflicts, sentences that may say
+  the same, gaps, and ideas to check. `--about` names the topic when the question doesn't ("Which control
+  strategy buys the most component life?" needs `--about "model predictive control"`); `--also` adds words to
+  search for.
+- **Ticks:** `[x]` keeps a quote in every later run of the same question, `[-]` drops it for good (it moves to
+  *Dropped*, where clearing the mark brings it back). Ideas take the same ticks. Write your synthesis below the
+  marker line: a rerun keeps it. A file of your own at that path is never overwritten.
+- **Without the model** (`--no-nli`, or before `--get-models`) possible conflicts come from opposite words alone
+  (*increases* / *reduced*) and are often wrong; there is no *may say the same* section. With it, conflicts are
+  rare, and about half of the *may say the same* pairs hold up: read both quotes. The model runs on this
+  computer; nothing is sent anywhere.
+- **ideas** is a list of leads, not findings: two concepts that share neighbours but no article. Most won't
+  hold. "N passages name both" says how untried a pair is in the text. With two concepts it shows what joins
+  them. Reads only, ~10 s.
+  `studyapp ideas "PEM fuel cell" --quotes` · `studyapp ideas MPC fatigue`
+
 ### What to get next
 
 ```
@@ -370,6 +400,7 @@ without one:
 - manual definitions;
 - prompt ticks in the vault;
 - reading queue ticks (concepts you know or skip);
+- quote and idea ticks in the evidence notes (`synth`);
 - the record of retracted files kept out (`retractions`): what refuses a re-download;
 - text you write in vault notes below the marker.
 

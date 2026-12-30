@@ -9,6 +9,7 @@ Code review findings are logged separately in [code-reviews.md](code-reviews.md)
 - [Vocabulary and definitions](#vocabulary-and-definitions)
 - [Tagging and evaluation](#tagging-and-evaluation)
 - [Ranking](#ranking)
+- [Synthesis and idea discovery](#synthesis-and-idea-discovery)
 - [Performance and robustness](#performance-and-robustness)
 
 ## Origins: facts about V2 and V3
@@ -218,6 +219,18 @@ and the tests.
 
 - **V3's ranking had no effective IDF.** Its idf term was multiplied by a stem's share of the corpus (~1e-5), so it ranked by raw-count cosine. V4 uses sublinear TF-IDF cosine instead.
 - **Long prompts break plain TF-IDF ranking:** over a 100–1,400-term prompt, a few rare words carry the score (the resume prompt's top book matched on *gitignore, github*; the wind-turbine prompt's on *superalloy*). Damping the prompt's term weights, scoring section coverage and the document's title fixed those. The title signal mattered most in the grid: V2's top books for a topic are mostly ones whose title names it. The curated lists are a biased test set (picked from V2/V3's top ~100), so ticks in the vault are the real one.
+
+## Synthesis and idea discovery
+
+Measured 2026-12-29 on 16,692 articles and 10,404 books, for `synth` and `ideas`.
+
+- **Fusing several searches doubles what one finds.** Recall of the articles the owner chose for three hand-made notes (15, 9 and 55 articles; the mean of the three) at 20 / 50 / 80 / 150: `query` 0.08 / 0.10 / 0.18 / 0.29, `synth` 0.25 / 0.36 / 0.41 / 0.42. One channel alone at 80: abstracts 0.27, full text 0.26, TF-IDF 0.18, concept tags 0.04. Weights were tuned on the same three notes, so this flatters `synth`; rerun `synth --eval` as notes are added.
+- **Tried and dropped for retrieval:** sub-queries for narrower concepts (recall at 20 fell from 0.25 to 0.19); a neural reranker (ms-marco-MiniLM-L6-v2, 0.28 at 80 against 0.39 without it in the same run; fused, 0.40, no gain worth 6 s); demoting documents that don't name the subject (0.41 → 0.34 at 80).
+- **"Predictive" and "prediction" share a stem**, so *model predictive control* drifts to battery-life *prediction models*. The subject is matched as a phrase, and sentences are scored on the question's own words, not on the feedback vector.
+- **A general NLI model doesn't find contradictions between papers:** 0 of its 18 surest were real, as different systems and conditions read as contradiction. A negation rule and a differing-figures rule were 0 of 8 each. So a conflict needs opposite direction words in two findings as well, and most notes have none. Trade-offs that authors state themselves (*at the expense of*, *whereas*) turned out more useful. Entailment both ways is real about half the time, by hand.
+- **Popularity predicts new concept pairs almost as well as the graph does.** Articles before 2026, scored on the 4,997 pairs first made in 2026 (chance 0.15%): popularity P@100 0.31, P@1000 0.159; shared neighbours (Adamic–Adar) 0.29 and 0.175. Among pairs of equal popularity the graph does add something: AUC 0.625 against 0.528. NPMI, the usual default, is far worse (P@100 0.05), as it favours rare pairs. Citation links and a "surprise" term added nothing. So `ideas` calls its output leads.
+- **Checking quotes against the PDFs needs NFKC:** pages hold ligatures (*ﬁ*) that ingest stores as letters. With that, 113 of 113 article quotes in three notes were on the PDF page given.
+- **numpy in the conda env needs `Library\bin` on PATH.** Calling the env's `python.exe` without activating it dies in MKL with exit code 127 and no message.
 
 ## Performance and robustness
 

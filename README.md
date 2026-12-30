@@ -53,6 +53,10 @@ embedding model. Wikipedia is used only as a fallback for definitions.
   30 articles with matching sections and the best page. Tick entries relevant or not: the ticks become
   judgements that measure and tune the ranking.
 
+- **Evidence for a question.** Ask one, and get a note of verbatim quotes with their pages, grouped by theme,
+  with the trade-offs authors state, gaps, and concept pairs no article of yours combines. It writes no prose:
+  that stays yours. Ticked quotes survive every rerun.
+
 ## How it works
 
 Four layers, in the spirit of library practice (corpus → authority file → indexing → use). Each arrow is a
@@ -183,6 +187,8 @@ frozen output of the previous version's tokenizer, which the new one must match 
 | Concepts rising and falling | `studyapp trends` · `studyapp trends --concept PEMFC` |
 | What to learn next | `studyapp queue` · tick known concepts in `notes/reports/queue.md` |
 | What has been done on a topic, as quotes to cite | `studyapp dossier MPC` → `notes/dossiers/` |
+| Evidence for a question, as quotes by theme | `studyapp synth "<question>" --about MPC` → `notes/syntheses/evidence/` |
+| Concept pairs your articles never combine | `studyapp ideas "PEM fuel cell" --quotes` |
 | Anki flashcards | `studyapp flashcards`, then *File → Import* `data/anki.txt` in Anki |
 | Rate or mark a document | `studyapp meta <hash> --status read --rating 5` |
 | Give a document the DOI its PDF doesn't show | `studyapp meta <hash> --doi 10.xxxx/...` |
@@ -208,6 +214,7 @@ studyapp/
   corpus/         chunking, TF-IDF vectors, citations, full-text index, stats
   vocab/          keyword normalization, acronyms, clustering, hierarchy, profiles, definitions, Wikipedia
   index/          chunk tagger, document rollup, review queue, evaluation, stored recommendations
+  synth/          a question to quotes by theme, conflicts, gaps and ideas
   use/            query, search, passages, concept pages, recommendations, Obsidian export, prompt lists
 tests/            pytest suite (fixtures, golden tokenizer output)
 scripts/          run_pipeline.bat

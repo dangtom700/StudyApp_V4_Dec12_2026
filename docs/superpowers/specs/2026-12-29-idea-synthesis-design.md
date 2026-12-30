@@ -99,3 +99,12 @@ New package `studyapp/synth/`, computed **on demand for one question** (a few hu
 - The gold set is two notes on one topic: enough to catch bad retrieval, not to prove good retrieval in general.
 - The time split reflects what the owner collected, and its vocabulary was built from all years, so it slightly flatters every score.
 - Two-column PDFs and broken hyphens will spoil some quotes; they stay verbatim.
+
+## What changed while building (2026-12-29)
+
+The numbers are in [findings](../../findings.md#synthesis-and-idea-discovery).
+
+- **Dropped after measuring:** sub-queries from broader/narrower concepts, the reranker, the negation and differing-figures rules, citation paths and a "surprise" score for ideas.
+- **Added:** abstracts as a search channel, feedback from the first results, and a section of trade-offs the authors state themselves, which proved more useful than detected conflicts.
+- **Changed:** themes use SVD + Ward instead of average linkage; the 80 articles and 15 books read are a fixed pool, with no early stop; gaps don't use the coverage flags; the note's options are `--about` and `--also` instead of `--top`.
+- **Ideas** beat popularity only slightly, so the note calls them leads and shows how many passages already name both.
