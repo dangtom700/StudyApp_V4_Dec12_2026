@@ -2,7 +2,7 @@
 import pytest
 
 from studyapp.synth.question import MAX_SUBQUERIES, content_words, decompose, parts
-from synth_library import MPC, NMPC, add_concepts
+from synth_library import MPC, add_concepts
 
 
 @pytest.fixture
@@ -33,7 +33,7 @@ def test_a_question_only_about_methods_keeps_the_word():
 def test_the_question_comes_first_and_the_list_is_bounded(concepts):
     q = decompose(concepts, "How does degradation influence model predictive control?", also="fatigue, ageing")
     assert q.subqueries[0].why == "question" and "degradation" in q.subqueries[0].text
-    assert [s.why for s in q.subqueries] == ["question", "also", "part", "part", "narrower"][:MAX_SUBQUERIES]
+    assert [s.why for s in q.subqueries] == ["question", "also", "part", "part"]
     assert (MPC, "model predictive control") in q.concepts
 
 
@@ -42,8 +42,7 @@ def test_about_names_the_subject_a_question_leaves_out(concepts):
     assert q.concepts[0][0] == MPC
     assert "mpc" in q.subqueries[0].subject and "model predictive control" in q.subqueries[0].subject
     assert q.subqueries[0].rest == ["life"]
-    assert any(s.text.startswith("nonlinear model predictive control") for s in q.subqueries)
-    assert NMPC not in [c for c, _ in q.concepts]
+    assert len(q.subqueries) <= MAX_SUBQUERIES
 
 
 def test_a_question_of_stop_words_only(concepts):

@@ -2,8 +2,9 @@
 
 The question itself always stays the first sub-query: splitting helps recall on
 questions with several parts and adds noise on precise ones. Parts come from
-the wording ("A vs B", "effect of X on Y", "how does X influence Y", "both X
-and Y"), then from narrower concepts of the ones it names. `about` is the
+the wording: "A vs B", "effect of X on Y", "how does X influence Y", "both X
+and Y". (Narrower concepts as further sub-queries were tried: recall at 20 of the
+owner's own choices fell from 0.25 to 0.19.) `about` is the
 concept a question takes for granted ("which strategy buys the most life?",
 about model predictive control): it is added to every sub-query. `also` holds
 the owner's other words for what is asked ("fatigue, ageing"): one sub-query.
@@ -38,7 +39,7 @@ _WORD_RE = re.compile(r"[^\W_]+(?:-[^\W_]+)*", re.UNICODE)
 @dataclass
 class SubQuery:
     text: str           # the words to search for
-    why: str            # question | also | part | narrower
+    why: str            # question | also | part
     subject: list[str] = field(default_factory=list)    # names of its concept, any of which must appear in a passage
     rest: list[str] = field(default_factory=list)       # the other words, any of which must
 
@@ -87,6 +88,8 @@ def decompose(conn: sqlite3.Connection, text: str, about: str | None = None, als
         cid = find_concept(conn, about)
         if cid in labels:
             named = {cid: None, **named}
+    # "Which control strategy ...": the kind of answer, not what the question is about
+    named = {c: None for c in named if c in labels and labels[c].split()[-1] not in _KINDS} or named
     context = content_words(about or "")
     subject = next(iter(named), None)           # `about`, else the first concept the question names
 
@@ -101,13 +104,6 @@ def decompose(conn: sqlite3.Connection, text: str, about: str | None = None, als
     if also:
         out.append(sub(also, "also"))
     out += [sub(p, "part") for p in parts(text)]
-    for cid in named:
-        for (label,) in conn.execute(
-                "SELECT c.pref_label FROM concept_relations r JOIN concepts c ON c.concept_id = r.src "
-                "WHERE r.dst = ? AND r.rel = 'broader' AND c.status = 'active' ORDER BY c.support DESC LIMIT 2", (cid,)):
-            # the narrower label in place of the broader one, with the rest of the question
-            rest = [w for w in content_words(text) if normalize_phrase(w) not in normalize_phrase(labels[cid]).split()]
-            out.append(SubQuery(" ".join(dict.fromkeys(label.split() + rest)), "narrower", [label], rest))
     unique: dict[str, SubQuery] = {}
     for s in out:
         if s.text:

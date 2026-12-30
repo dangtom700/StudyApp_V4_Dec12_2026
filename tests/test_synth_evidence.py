@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from studyapp.corpus import vectors
-from studyapp.synth.claims import Claim, clean, extract, is_prose, quote_hash, sentences, verify
+from studyapp.synth.claims import Claim, candidates, clean, contrasts, extract, is_prose, quote_hash, sentences, verify
 from studyapp.synth.evidence import fuse, retrieve
 from studyapp.synth.question import decompose
 from studyapp.use.query import load_index
@@ -55,7 +55,7 @@ def test_the_paper_on_the_question_ranks_first_and_once(library):
 def test_every_claim_is_the_documents_own_text_on_its_page(library):
     conn, index, _ = library
     ev = find(library)
-    claims = extract(conn, index, ev)
+    claims = extract(candidates(conn, index, ev))
     assert claims and verify(conn, claims) == []
     assert any(c.finding and "14%" in c.text and c.page == 1 for c in claims)
     top = claims[0]
@@ -67,15 +67,15 @@ def test_a_claim_deep_in_a_paper_carries_its_page(library):
     conn, index, ids = library
     conn.execute("UPDATE documents SET doi = NULL WHERE doc_id = ?", (ids["copy"],))      # two papers now, both read
     ev = find(library)
-    pages = {c.page for c in extract(conn, index, ev) if c.doc_id == ids["blades"] and "9%" in c.text}
+    pages = {c.page for c in extract(candidates(conn, index, ev)) if c.doc_id == ids["blades"] and "9%" in c.text}
     assert pages == {2}
 
 
 def test_a_dropped_quote_does_not_return(library):
     conn, index, _ = library
     ev = find(library)
-    first = extract(conn, index, ev)[0]
-    assert first.hash not in {c.hash for c in extract(conn, index, ev, dropped={first.hash})}
+    first = extract(candidates(conn, index, ev))[0]
+    assert first.hash not in {c.hash for c in extract(candidates(conn, index, ev, dropped={first.hash}))}
 
 
 def test_the_subject_is_matched_as_a_phrase_not_by_its_stems(library):
@@ -115,7 +115,12 @@ def test_clean_joins_soft_hyphens_and_hashes_ignore_spacing():
     ("Inadditiontothedisturbancescausedbythe parameters the load also varies over time here.", False),
     ("The rest of this paper is organized as follows and the theory comes first.", False),
     ("Fig. 3 shows the measured voltage of the stack over a long time.", False),
+    ("Kim, Y.B. and Noah, S.T., 1990, Bifurcation analysis for a modified rotor with bearing clearances.", False),
+    ("The weight 푊 of the controller was set to a fixed value in every test.", False),
     ("X 1 2 3 4 5 6 7 8 9 a b c d e.", False),
+    ("Zerafat, Optimal PID plus fuzzy controller design for a PEM fuel cell air feed system using differential evolution, Int.", False),
+    ("Counter measures \x01 Avoidance of highly transient operation. \x01 Avoidance of high cell voltage or idling.", False),
+    ("Processes 2023, 11, 3229 18 of 24 As mentioned above the coefficients of the controller are hard to read.", False),
 ])
 def test_is_prose(text, ok):
     assert is_prose(text) is ok
