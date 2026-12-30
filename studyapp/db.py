@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 SCHEMA_V1 = """
 -- L1 Corpus -----------------------------------------------------------------
@@ -524,10 +524,55 @@ CREATE INDEX original_files_file ON original_files(file);
 CREATE INDEX compression_log_in_bytes ON compression_log(in_bytes);
 """
 
+# v24: evidence for a question (`studyapp synth`, studyapp/synth/). synth_claims is the
+# provenance table: every quote in a synthesis note is the document's own text at
+# char_start..char_end, replaced on each run of its question. The other two are owner
+# data (ticks in the note), never rewritten by a rebuild, no FK: a quote is known by
+# the hash of its words, so a verdict survives re-extraction of the document.
+SCHEMA_V24 = """
+CREATE TABLE synth_questions (
+    question_key TEXT PRIMARY KEY,
+    question     TEXT NOT NULL,
+    about        TEXT,
+    also         TEXT,
+    built_at     TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE synth_claims (
+    question_key TEXT NOT NULL REFERENCES synth_questions(question_key) ON DELETE CASCADE,
+    n            INTEGER NOT NULL,
+    doc_id       TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    page         INTEGER,                -- NULL when the text has no pages
+    char_start   INTEGER NOT NULL,       -- into doc_text.text
+    char_end     INTEGER NOT NULL,
+    quote_hash   TEXT NOT NULL,
+    text         TEXT NOT NULL,          -- the span, whitespace collapsed
+    theme        TEXT,
+    PRIMARY KEY (question_key, n)
+) WITHOUT ROWID;
+CREATE INDEX synth_claims_doc ON synth_claims(doc_id);
+CREATE TABLE synth_judgments (
+    question_key TEXT NOT NULL,
+    quote_hash   TEXT NOT NULL,
+    doc_id       TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    verdict      TEXT NOT NULL CHECK (verdict IN ('keep', 'drop')),
+    at           TEXT NOT NULL,
+    PRIMARY KEY (question_key, quote_hash)
+) WITHOUT ROWID;
+CREATE TABLE idea_review (
+    a       INTEGER NOT NULL,            -- concept ids, a < b
+    b       INTEGER NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('keep', 'drop')),
+    at      TEXT NOT NULL,
+    PRIMARY KEY (a, b),
+    CHECK (a < b)
+) WITHOUT ROWID;
+"""
+
 # MIGRATIONS[n] upgrades a database at user_version n to n + 1.
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11,
                          SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19,
-                         SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23]
+                         SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23, SCHEMA_V24]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
